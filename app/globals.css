@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+:root {
+  --celebr8-primary: #00837e;
+  --celebr8-dark: #086057;
+  --celebr8-gold: #efcb5b;
+  --celebr8-bg: #f7faf9;
+  --celebr8-surface: #ffffff;
+  --celebr8-text: #1a2e2c;
+  --celebr8-muted: #5c7370;
+}
+
+@theme inline {
+  --color-celebr8-primary: var(--celebr8-primary);
+  --color-celebr8-dark: var(--celebr8-dark);
+  --color-celebr8-gold: var(--celebr8-gold);
+  --color-celebr8-bg: var(--celebr8-bg);
+  --color-celebr8-surface: var(--celebr8-surface);
+  --color-celebr8-text: var(--celebr8-text);
+  --color-celebr8-muted: var(--celebr8-muted);
+  --font-sans: var(--font-geist-sans);
+}
+
+body {
+  background: var(--celebr8-bg);
+  color: var(--celebr8-text);
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}

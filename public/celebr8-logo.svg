@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 48" fill="none" role="img" aria-label="Celebr8.life">
+  <rect width="240" height="48" rx="8" fill="#086057"/>
+  <circle cx="24" cy="24" r="14" fill="#EFCB5B"/>
+  <circle cx="24" cy="24" r="8" fill="#00837E"/>
+  <text x="48" y="31" font-family="system-ui, sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">
+    Celebr8<tspan fill="#EFCB5B">.</tspan>life
+  </text>
+</svg>
