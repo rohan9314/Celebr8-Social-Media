@@ -12,6 +12,11 @@ interface ProviderStatus {
     error?: string;
     setupHint?: string;
   };
+  nous: {
+    configured: boolean;
+    model: string;
+    role: string;
+  };
   deepseek: {
     configured: boolean;
     role: string;
@@ -41,20 +46,31 @@ export default function ProviderStatusBanner() {
   if (!status) return null;
 
   const hermesReady = status.hermes.configured && status.hermes.reachable;
+  const nousReady = status.nous?.configured ?? false;
+  const canGenerate = nousReady || status.deepseek.configured || hermesReady;
 
   return (
     <div className="mb-6 rounded-lg border border-celebr8-primary/15 bg-celebr8-surface p-4">
       <h2 className="mb-3 text-sm font-semibold text-celebr8-dark">
         Provider Status
       </h2>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-3">
         <StatusPill
-          label="Hermes Agent"
+          label="Nous Portal"
+          ok={nousReady}
+          detail={
+            nousReady
+              ? `Configured · ${status.nous.model}`
+              : "Set NOUS_API_KEY in .env.local (sk-nous-... from ~/.hermes/.env)"
+          }
+        />
+        <StatusPill
+          label="Hermes Gateway"
           ok={hermesReady}
           detail={
             hermesReady
               ? `Connected · ${status.hermes.model ?? "hermes-agent"} · ${status.hermes.url}`
-              : status.hermes.error ?? "Not configured"
+              : status.hermes.error ?? "Optional — run `hermes gateway` for agent status"
           }
         />
         <StatusPill
@@ -63,12 +79,12 @@ export default function ProviderStatusBanner() {
           detail={
             status.deepseek.configured
               ? "API key set in .env.local"
-              : "Optional — configure in Hermes via hermes setup, or set DEEPSEEK_API_KEY for direct fallback"
+              : "Optional direct fallback"
           }
         />
       </div>
 
-      {!hermesReady && (
+      {!canGenerate && (
         <details className="mt-3 text-xs text-celebr8-muted">
           <summary className="cursor-pointer font-medium text-celebr8-dark">
             Hermes setup instructions
@@ -96,10 +112,17 @@ export default function ProviderStatusBanner() {
         </details>
       )}
 
-      {hermesReady && (
+      {canGenerate && (
         <p className="mt-3 text-xs text-celebr8-muted">
-          Active provider: <strong className="text-celebr8-dark">{status.activeProvider ?? "hermes"}</strong>
-          {" "}— Hermes orchestrates generation using DeepSeek configured in your Hermes profile.
+          Active provider:{" "}
+          <strong className="text-celebr8-dark">
+            {status.activeProvider ?? "unknown"}
+          </strong>
+          {nousReady
+            ? " — structured JSON via Nous Portal inference (DeepSeek v4 Pro)."
+            : hermesReady
+              ? " — Hermes agent (may need NOUS_API_KEY for reliable JSON)."
+              : ""}
         </p>
       )}
     </div>

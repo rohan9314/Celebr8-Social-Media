@@ -22,7 +22,7 @@ export interface LLMProvider {
   complete(options: LLMCompletionOptions): Promise<LLMCompletionResult>;
 }
 
-export type LLMProviderType = "hermes" | "deepseek" | "openai";
+export type LLMProviderType = "hermes" | "nous-portal" | "deepseek" | "openai";
 
 export class LLMProviderError extends Error {
   constructor(

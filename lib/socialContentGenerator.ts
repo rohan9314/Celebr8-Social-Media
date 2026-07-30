@@ -2,13 +2,14 @@ import { v4 as uuidv4 } from "uuid";
 import { buildBrandContextBlock } from "@/lib/prompts/celebr8BrandPrompt";
 import { buildAllPlatformGuidelines } from "@/lib/prompts/platformPrompts";
 import {
+  getHermesWorkflowCompletionProvider,
   getLLMProvider,
   getOrchestratorProvider,
   getReasoningProvider,
 } from "@/lib/llm/providerFactory";
 import { HermesAdapter } from "@/lib/llm/hermesAdapter";
 import { checkHermesHealth } from "@/lib/llm/hermesHealth";
-import { isBillingError } from "@/lib/llm/errorMessages";
+import { parseCampaignResponse, RawCampaignResponse } from "@/lib/parseCampaignJson";
 import { LLMProvider, LLMProviderError } from "@/lib/llm/types";
 import {
   CampaignInput,
@@ -16,22 +17,6 @@ import {
   SocialPlatform,
   SocialPost,
 } from "@/lib/types/socialContent";
-
-interface RawCampaignResponse {
-  posts: Array<{
-    platform: string;
-    hook: string;
-    copy: string;
-    cta: string;
-    hashtags: string[];
-    suggestedVisual: string;
-    toneLabel: string;
-    targetAudience: string;
-    campaignGoal: string;
-  }>;
-  suggestedHashtags: string[];
-  suggestedCtas: string[];
-}
 
 const VALID_PLATFORMS = new Set<SocialPlatform>([
   "instagram",
@@ -122,29 +107,15 @@ function normalizePosts(
     }));
 }
 
-function parseCampaignResponse(content: string): RawCampaignResponse {
-  const trimmed = content.trim();
-  const jsonStart = trimmed.indexOf("{");
-  const jsonEnd = trimmed.lastIndexOf("}");
+function buildSystemPrompt(providerName: string): string {
+  const base =
+    "You are an expert social media content strategist for Celebr8.life.";
 
-  if (jsonStart === -1 || jsonEnd === -1) {
-    throw new LLMProviderError(
-      "Model returned invalid JSON. Expected a JSON object with posts array.",
-      "parser",
-    );
+  if (providerName === "hermes") {
+    return `${base} Do NOT use tools. Do NOT write explanations. Respond with a single raw JSON object only — no markdown fences, no commentary, no preamble. The JSON must include a posts array.`;
   }
 
-  const jsonStr = trimmed.slice(jsonStart, jsonEnd + 1);
-
-  try {
-    return JSON.parse(jsonStr) as RawCampaignResponse;
-  } catch (error) {
-    throw new LLMProviderError(
-      "Failed to parse campaign JSON from model response.",
-      "parser",
-      error,
-    );
-  }
+  return `${base} Return only valid JSON.`;
 }
 
 async function generateWithProvider(
@@ -152,30 +123,51 @@ async function generateWithProvider(
   input: CampaignInput,
 ): Promise<{ raw: RawCampaignResponse; providerName: string }> {
   const postsPerPlatform = Math.min(Math.max(input.postsPerPlatform, 1), 10);
-  const systemPrompt = buildCampaignPrompt(input, postsPerPlatform);
+  const userPrompt = buildCampaignPrompt(input, postsPerPlatform);
+  const systemPrompt = buildSystemPrompt(provider.name);
 
-  const result = await provider.complete({
-    messages: [
-      {
-        role: "system",
-        content:
-          "You are an expert social media content strategist for Celebr8.life. Return only valid JSON.",
-      },
-      { role: "user", content: systemPrompt },
-    ],
-    temperature: 0.75,
-    maxTokens: 12000,
-    jsonMode: true,
-  });
+  const attempt = async (extraUserInstruction?: string) => {
+    const result = await provider.complete({
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: extraUserInstruction
+            ? `${userPrompt}\n\n${extraUserInstruction}`
+            : userPrompt,
+        },
+      ],
+      temperature: provider.name === "hermes" ? 0.5 : 0.75,
+      maxTokens: 12000,
+      jsonMode: true,
+    });
 
-  const raw = parseCampaignResponse(result.content);
-  return { raw, providerName: result.provider };
+    return parseCampaignResponse(result.content);
+  };
+
+  try {
+    const raw = await attempt();
+    return { raw, providerName: provider.name };
+  } catch (error) {
+    if (
+      error instanceof LLMProviderError &&
+      error.provider === "parser" &&
+      provider.name === "hermes"
+    ) {
+      const raw = await attempt(
+        "CRITICAL: Your previous answer was not valid JSON. Return ONLY one JSON object with keys posts, suggestedHashtags, and suggestedCtas. No markdown. No tools. No text before or after the JSON.",
+      );
+      return { raw, providerName: provider.name };
+    }
+    throw error;
+  }
 }
 
 /**
  * Orchestrated generation workflow:
- * - Prefer Hermes Agent when configured AND gateway is reachable (DeepSeek backend via hermes setup)
- * - Fall back to direct DeepSeek when Hermes is unavailable
+ * - When Hermes gateway is up, use Nous Portal (or DeepSeek) for structured JSON
+ * - Hermes Agent API is not used for completions — it returns prose/tools
+ * - Fall back to direct providers when Hermes is unavailable
  */
 export async function generateSocialCampaign(
   input: CampaignInput,
@@ -188,13 +180,25 @@ export async function generateSocialCampaign(
     hermes instanceof HermesAdapter ? await checkHermesHealth() : null;
 
   if (hermes && hermesHealth?.reachable) {
-    provider = hermes;
-    orchestrationNote = "hermes-orchestrated (deepseek-via-hermes-setup)";
+    const completionProvider = getHermesWorkflowCompletionProvider();
+    if (completionProvider) {
+      provider = completionProvider;
+      orchestrationNote =
+        completionProvider.name === "nous-portal"
+          ? "nous-portal (hermes-workflow)"
+          : `${completionProvider.name} (hermes-workflow)`;
+    } else {
+      provider = hermes;
+      orchestrationNote = "hermes-agent (may return prose — add NOUS_API_KEY)";
+    }
   } else {
     try {
       provider = getReasoningProvider();
       if (hermesHealth?.configured && !hermesHealth.reachable) {
-        orchestrationNote = "deepseek-direct (hermes-unreachable)";
+        orchestrationNote =
+          provider.name === "nous-portal"
+            ? "nous-portal (hermes-unreachable)"
+            : `${provider.name} (hermes-unreachable)`;
       }
     } catch {
       provider = getLLMProvider();
@@ -222,10 +226,40 @@ export async function generateSocialCampaign(
       provider: orchestrationNote || providerName,
     };
   } catch (error) {
-    const canFallbackToDeepSeek =
+    const preferHermesOnly = process.env.LLM_PROVIDER === "hermes";
+    const canFallbackOnParseError =
       provider.name === "hermes" &&
       error instanceof LLMProviderError &&
-      !isBillingError(error.cause ?? error);
+      error.provider === "parser";
+
+    const canFallbackToDeepSeek =
+      !preferHermesOnly && canFallbackOnParseError;
+
+    if (canFallbackOnParseError) {
+      const nousFallback = getHermesWorkflowCompletionProvider();
+      if (nousFallback && nousFallback.name !== provider.name) {
+        try {
+          const { raw, providerName } = await generateWithProvider(
+            nousFallback,
+            input,
+          );
+          const posts = normalizePosts(raw, input);
+          if (posts.length > 0) {
+            return {
+              id: uuidv4(),
+              createdAt: new Date().toISOString(),
+              input,
+              posts,
+              suggestedHashtags: raw.suggestedHashtags ?? [],
+              suggestedCtas: raw.suggestedCtas ?? [],
+              provider: `${providerName} (hermes-json-fallback)`,
+            };
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
 
     if (canFallbackToDeepSeek) {
       try {

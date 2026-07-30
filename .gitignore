@@ -32,9 +32,23 @@ yarn-error.log*
 .env
 .env*.local
 
+# local databases & media
+/prisma/*.db
+/prisma/*.db-journal
+/data/media/
+/data/jobs/
+
 # vercel
 .vercel
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+/lib/generated/prisma
+
+# IDE / agent skill scaffolding
+.agents/
+.claude/
+.windsurf/
+skills-lock.json

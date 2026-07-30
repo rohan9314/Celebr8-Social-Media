@@ -1,0 +1,632 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum InitiativeStatus {
+  draft
+  submitted
+  planning
+  strategy_review
+  generating_content
+  content_review
+  active
+  completed
+  paused
+  cancelled
+  failed
+}
+
+enum StrategyStatus {
+  generating
+  ready
+  awaiting_approval
+  approved
+  changes_requested
+  rejected
+  failed
+}
+
+enum ContentType {
+  slideshow_video
+  single_image
+  carousel
+  text_post
+}
+
+enum ContentStatus {
+  brief_created
+  awaiting_strategy_approval
+  queued
+  generating_images
+  composing_slides
+  rendering
+  ready_for_zoho
+  submitting_to_zoho
+  awaiting_review
+  in_review
+  changes_requested
+  regenerating
+  resubmitted
+  approved
+  approved_with_edits
+  rejected
+  scheduled
+  published
+  archived
+  failed
+}
+
+enum MotionEffect {
+  slow_zoom_in
+  slow_zoom_out
+  pan_left_to_right
+  pan_right_to_left
+  pan_top_to_bottom
+  pan_bottom_to_top
+  none
+}
+
+enum TransitionEffect {
+  crossfade
+  fade
+  dip_to_black
+  none
+}
+
+enum SlideGenerationStatus {
+  pending
+  queued
+  generating
+  generated
+  composing
+  ready
+  failed
+}
+
+enum MediaAssetType {
+  raw_generated_image
+  composed_slide
+  slideshow_video
+  thumbnail
+  audio
+  uploaded_reference
+}
+
+enum MediaAssetStatus {
+  pending
+  ready
+  failed
+  deleted
+}
+
+enum VersionSource {
+  initial_generation
+  ai_revision
+  human_edit
+  zoho_edit
+  regeneration
+}
+
+enum ZohoReviewMode {
+  native_zoho_approval
+  zoho_draft_with_internal_approval
+  internal_approval_then_zoho_schedule
+}
+
+enum ZohoConnectionStatus {
+  connected
+  needs_reauthorization
+  disconnected
+  error
+}
+
+enum ReviewPackageStatus {
+  preparing
+  uploading_media
+  creating_draft
+  submitted
+  awaiting_review
+  in_review
+  changes_requested
+  approved
+  approved_with_edits
+  rejected
+  scheduled
+  published
+  failed
+}
+
+enum ApprovalDecision {
+  approved
+  approved_with_edits
+  changes_requested
+  rejected
+  approval_revoked
+}
+
+enum RevisionType {
+  regenerate_slide
+  rewrite_caption
+  change_overlay_text
+  change_cta
+  reorder_slides
+  replace_asset
+  change_platform
+  change_schedule
+  general_revision
+}
+
+enum RevisionStatus {
+  pending
+  processing
+  completed
+  cancelled
+  failed
+}
+
+enum JobStatus {
+  pending
+  running
+  completed
+  failed
+  cancelled
+}
+
+enum AppRole {
+  initiative_creator
+  campaign_manager
+  reviewer
+  approver
+  administrator
+}
+
+model User {
+  id            String   @id @default(cuid())
+  displayName   String
+  email         String?  @unique
+  slackUserId   String?  @unique
+  roles         String   @default("[]")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  initiatives   Initiative[] @relation("InitiativeCreator")
+  approvals     ApprovalEvent[]
+  revisions     RevisionRequest[]
+  zohoConnected ZohoConnection[]
+}
+
+model Initiative {
+  id                       String           @id @default(cuid())
+  name                     String
+  status                   InitiativeStatus @default(draft)
+  objective                String
+  targetAudienceJson       String           @default("[]")
+  primaryMessage           String
+  platformsJson            String           @default("[]")
+  campaignStartDate        DateTime?
+  campaignEndDate          DateTime?
+  tonesJson                String           @default("[]")
+  callToAction             String?
+  requestedDeliverablesJson String          @default("{}")
+  sourceMaterialsJson      String           @default("[]")
+  specialInstructionsJson  String           @default("[]")
+  strategyApprovalRequired Boolean          @default(true)
+  createdFrom              String           @default("web")
+  slackWorkspaceId         String?
+  slackChannelId           String?
+  slackUserId              String?
+  slackMessageTs           String?
+  slackThreadTs            String?
+  createdByUserId          String?
+  errorMessage             String?
+  idempotencyKey           String?          @unique
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+
+  createdBy          User?              @relation("InitiativeCreator", fields: [createdByUserId], references: [id])
+  strategy           CampaignStrategy?
+  contentBriefs      ContentBrief[]
+  mediaAssets        MediaAsset[]
+  reviewPackages     ZohoReviewPackage[]
+  approvalEvents     ApprovalEvent[]
+  revisionRequests   RevisionRequest[]
+  auditEvents        AuditEvent[]
+  jobs               Job[]
+  publishingRecords  PublishingRecord[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([slackUserId])
+  @@index([slackMessageTs])
+}
+
+model CampaignStrategy {
+  id                    String         @id @default(cuid())
+  initiativeId          String         @unique
+  centralIdea           String
+  campaignNarrative     String
+  contentPillarsJson    String         @default("[]")
+  visualDirectionJson   String         @default("{}")
+  platformStrategyJson  String         @default("[]")
+  sequencingJson        String         @default("[]")
+  risksJson             String         @default("[]")
+  prohibitedClaimsJson  String         @default("[]")
+  requiredDisclaimersJson String       @default("[]")
+  suggestedInventoryJson String        @default("[]")
+  brandGuidance         String?
+  hermesModel           String?
+  promptVersion         String?
+  rawResponse           String?
+  validationStatus      String         @default("valid")
+  status                StrategyStatus @default(generating)
+  approvedAt            DateTime?
+  approvedByUserId      String?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  initiative    Initiative     @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBriefs ContentBrief[]
+}
+
+model ContentBrief {
+  id                   String        @id @default(cuid())
+  initiativeId         String
+  campaignStrategyId   String
+  campaignPillarId     String?
+  contentType          ContentType
+  platform             String
+  title                String
+  objective            String
+  targetAudience       String
+  coreMessage          String
+  callToAction         String?
+  caption              String        @default("")
+  hashtagsJson         String        @default("[]")
+  mentionsJson         String        @default("[]")
+  proposedPublishAt    DateTime?
+  status               ContentStatus @default(brief_created)
+  currentVersionId     String?
+  errorMessage         String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  initiative         Initiative           @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  campaignStrategy   CampaignStrategy     @relation(fields: [campaignStrategyId], references: [id], onDelete: Cascade)
+  slideshow          SlideshowSpecification?
+  versions           ContentVersion[]
+  mediaAssets        MediaAsset[]
+  reviewPackages     ZohoReviewPackage[]
+  approvalEvents     ApprovalEvent[]
+  revisionRequests   RevisionRequest[]
+  publishingRecords  PublishingRecord[]
+  auditEvents        AuditEvent[]
+
+  @@index([initiativeId])
+  @@index([status])
+  @@index([currentVersionId])
+  @@index([platform])
+}
+
+model SlideshowSpecification {
+  id                    String   @id @default(cuid())
+  contentBriefId        String   @unique
+  aspectRatio           String
+  width                 Int
+  height                Int
+  durationSeconds       Float
+  visualStyleJson       String   @default("{}")
+  characterReferencesJson String @default("[]")
+  voiceoverJson         String   @default("{}")
+  musicJson             String   @default("{}")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  contentBrief ContentBrief @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  slides       Slide[]
+}
+
+model Slide {
+  id                       String                @id @default(cuid())
+  slideshowSpecificationId String
+  slideNumber              Int
+  purpose                  String
+  imagePrompt              String
+  negativePrompt           String?
+  overlayText              String?
+  durationSeconds          Float
+  motionEffect             MotionEffect          @default(slow_zoom_in)
+  transitionEffect         TransitionEffect      @default(crossfade)
+  characterReferenceIdsJson String               @default("[]")
+  generationStatus         SlideGenerationStatus @default(pending)
+  currentMediaAssetId      String?
+  promptHash               String?
+  errorMessage             String?
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+
+  slideshow SlideshowSpecification @relation(fields: [slideshowSpecificationId], references: [id], onDelete: Cascade)
+  mediaAssets MediaAsset[]
+
+  @@unique([slideshowSpecificationId, slideNumber])
+  @@index([generationStatus])
+}
+
+model ContentVersion {
+  id                 String        @id @default(cuid())
+  contentBriefId     String
+  versionNumber      Int
+  caption            String
+  hashtagsJson       String        @default("[]")
+  platformMetadataJson String      @default("{}")
+  renderedAssetId    String?
+  thumbnailAssetId   String?
+  source             VersionSource @default(initial_generation)
+  createdByUserId    String?
+  createdAt          DateTime      @default(now())
+
+  contentBrief       ContentBrief        @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  reviewPackages     ZohoReviewPackage[]
+  approvalEvents     ApprovalEvent[]
+  revisionRequests   RevisionRequest[]
+  publishingRecords  PublishingRecord[]
+  auditEvents        AuditEvent[]
+
+  @@unique([contentBriefId, versionNumber])
+  @@index([contentBriefId])
+}
+
+model MediaAsset {
+  id               String           @id @default(cuid())
+  initiativeId     String
+  contentBriefId   String
+  slideId          String?
+  type             MediaAssetType
+  provider         String?
+  providerAssetId  String?
+  prompt           String?
+  negativePrompt   String?
+  model            String?
+  storageKey       String
+  publicUrl        String?
+  mimeType         String
+  width            Int?
+  height           Int?
+  durationSeconds  Float?
+  fileSizeBytes    Int?
+  checksum         String?
+  status           MediaAssetStatus @default(pending)
+  metadataJson     String           @default("{}")
+  idempotencyKey   String?          @unique
+  createdAt        DateTime         @default(now())
+
+  initiative   Initiative    @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBrief ContentBrief  @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  slide        Slide?        @relation(fields: [slideId], references: [id], onDelete: SetNull)
+
+  @@index([initiativeId])
+  @@index([contentBriefId])
+  @@index([slideId])
+  @@index([type])
+}
+
+model ZohoConnection {
+  id                     String               @id @default(cuid())
+  organizationId         String               @default("default")
+  zohoRegion             String               @default("com")
+  accountsDomain         String
+  apiDomain              String
+  portalId               String?
+  brandId                String?
+  scopesJson             String               @default("[]")
+  reviewMode             ZohoReviewMode       @default(zoho_draft_with_internal_approval)
+  encryptedRefreshToken  String
+  encryptedAccessToken   String?
+  accessTokenExpiresAt   DateTime?
+  status                 ZohoConnectionStatus @default(disconnected)
+  connectedByUserId      String?
+  lastError              String?
+  capabilitiesJson       String               @default("{}")
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  connectedBy User? @relation(fields: [connectedByUserId], references: [id])
+
+  @@index([organizationId])
+  @@index([status])
+}
+
+model ZohoReviewPackage {
+  id                 String              @id @default(cuid())
+  initiativeId       String
+  contentBriefId     String
+  contentVersionId   String
+  platform           String
+  title              String
+  campaignPillar     String?
+  objective          String
+  caption            String
+  hashtagsJson       String              @default("[]")
+  mediaAssetIdsJson  String              @default("[]")
+  proposedPublishAt  DateTime?
+  zohoPortalId       String?
+  zohoBrandId        String?
+  zohoPostId         String?
+  zohoDraftId        String?
+  zohoApprovalId     String?
+  zohoReviewUrl      String?
+  reviewMode         ZohoReviewMode
+  status             ReviewPackageStatus @default(preparing)
+  submittedAt        DateTime?
+  reviewedAt         DateTime?
+  reviewedBy         String?
+  lastSyncedAt       DateTime?
+  errorMessage       String?
+  externalRequestId  String?             @unique
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  initiative     Initiative     @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBrief   ContentBrief   @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  contentVersion ContentVersion @relation(fields: [contentVersionId], references: [id], onDelete: Cascade)
+  approvalEvents ApprovalEvent[]
+
+  @@index([initiativeId])
+  @@index([contentBriefId])
+  @@index([status])
+  @@index([zohoPostId])
+  @@index([zohoDraftId])
+  @@index([zohoApprovalId])
+}
+
+model ApprovalEvent {
+  id                 String           @id @default(cuid())
+  initiativeId       String
+  contentBriefId     String
+  contentVersionId   String
+  reviewPackageId    String?
+  decision           ApprovalDecision
+  source             String
+  actorUserId        String?
+  actorExternalId    String?
+  actorDisplayName   String?
+  comments           String?
+  isStale            Boolean          @default(false)
+  createdAt          DateTime         @default(now())
+
+  initiative     Initiative          @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBrief   ContentBrief        @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  contentVersion ContentVersion      @relation(fields: [contentVersionId], references: [id], onDelete: Cascade)
+  reviewPackage  ZohoReviewPackage?  @relation(fields: [reviewPackageId], references: [id], onDelete: SetNull)
+  actor          User?               @relation(fields: [actorUserId], references: [id])
+
+  @@index([contentBriefId])
+  @@index([contentVersionId])
+  @@index([decision])
+}
+
+model RevisionRequest {
+  id                         String         @id @default(cuid())
+  initiativeId               String
+  contentBriefId             String
+  contentVersionId           String
+  source                     String
+  requestedByUserId          String?
+  requestedByExternalIdentity String?
+  type                       RevisionType
+  targetSlideId              String?
+  instruction                String
+  status                     RevisionStatus @default(pending)
+  createdAt                  DateTime       @default(now())
+  completedAt                DateTime?
+
+  initiative     Initiative     @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBrief   ContentBrief   @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  contentVersion ContentVersion @relation(fields: [contentVersionId], references: [id], onDelete: Cascade)
+  requestedBy    User?          @relation(fields: [requestedByUserId], references: [id])
+
+  @@index([contentBriefId])
+  @@index([status])
+}
+
+model PublishingRecord {
+  id               String   @id @default(cuid())
+  initiativeId     String
+  contentBriefId   String
+  contentVersionId String
+  platform         String
+  scheduledAt      DateTime?
+  publishedAt      DateTime?
+  zohoScheduleId   String?
+  externalPostId   String?
+  status           String   @default("pending")
+  errorMessage     String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  initiative     Initiative     @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
+  contentBrief   ContentBrief   @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  contentVersion ContentVersion @relation(fields: [contentVersionId], references: [id], onDelete: Cascade)
+
+  @@index([contentBriefId])
+  @@index([contentVersionId])
+  @@index([status])
+}
+
+model Job {
+  id             String    @id @default(cuid())
+  type           String
+  status         JobStatus @default(pending)
+  initiativeId   String?
+  payloadJson    String    @default("{}")
+  resultJson     String?
+  errorMessage   String?
+  idempotencyKey String?   @unique
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(3)
+  progress       Int       @default(0)
+  createdAt      DateTime  @default(now())
+  startedAt      DateTime?
+  completedAt    DateTime?
+  nextRunAt      DateTime  @default(now())
+
+  initiative Initiative? @relation(fields: [initiativeId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextRunAt])
+  @@index([type])
+  @@index([initiativeId])
+}
+
+model AuditEvent {
+  id               String   @id @default(cuid())
+  organizationId   String?
+  initiativeId     String?
+  contentBriefId   String?
+  contentVersionId String?
+  eventType        String
+  source           String
+  actorUserId      String?
+  actorExternalId  String?
+  metadataJson     String   @default("{}")
+  createdAt        DateTime @default(now())
+
+  initiative     Initiative?     @relation(fields: [initiativeId], references: [id], onDelete: SetNull)
+  contentBrief   ContentBrief?   @relation(fields: [contentBriefId], references: [id], onDelete: SetNull)
+  contentVersion ContentVersion? @relation(fields: [contentVersionId], references: [id], onDelete: SetNull)
+
+  @@index([initiativeId])
+  @@index([contentBriefId])
+  @@index([eventType])
+  @@index([createdAt])
+}
+
+model WebhookEvent {
+  id           String   @id @default(cuid())
+  provider     String
+  eventId      String
+  payloadJson  String
+  processedAt  DateTime?
+  createdAt    DateTime @default(now())
+
+  @@unique([provider, eventId])
+  @@index([provider, createdAt])
+}
+
+model SlackOAuthState {
+  id        String   @id @default(cuid())
+  state     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model ZohoOAuthState {
+  id        String   @id @default(cuid())
+  state     String   @unique
+  userId    String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}

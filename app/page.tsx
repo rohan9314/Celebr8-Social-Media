@@ -15,10 +15,16 @@ export default function HomePage() {
           campaigns — powered by Hermes Agent orchestration and DeepSeek reasoning.
         </p>
         <Link
-          href="/social-generator"
+          href="/initiatives"
           className="inline-flex items-center rounded-lg bg-celebr8-primary px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-celebr8-dark"
         >
-          Open Social Generator →
+          Open Initiatives Workflow →
+        </Link>
+        <Link
+          href="/social-generator"
+          className="ml-3 inline-flex items-center rounded-lg border border-celebr8-primary/30 px-5 py-2.5 text-sm font-semibold text-celebr8-dark"
+        >
+          Legacy copy generator
         </Link>
       </div>
     </div>
