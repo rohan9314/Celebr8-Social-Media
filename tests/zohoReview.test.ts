@@ -130,8 +130,17 @@ describe("Zoho portable config", () => {
   it("defaults CRM OAuth scopes when product is crm", () => {
     process.env.ZOHO_PRODUCT = "crm";
     process.env.USE_MOCK_ZOHO = "false";
-    expect(getZohoOAuthScopes()).toContain("ZohoCRM");
+    delete process.env.ZOHO_OAUTH_SCOPES;
+    expect(getZohoOAuthScopes()).toBe("ZohoCRM.modules.ALL");
     expect(getZohoProduct()).toBe("crm");
+  });
+
+  it("strips invalid offline_access from ZOHO_OAUTH_SCOPES env", () => {
+    process.env.ZOHO_PRODUCT = "crm";
+    process.env.USE_MOCK_ZOHO = "false";
+    process.env.ZOHO_OAUTH_SCOPES = "ZohoCRM.modules.ALL,offline_access";
+    expect(getZohoOAuthScopes()).toBe("ZohoCRM.modules.ALL");
+    expect(getZohoOAuthScopes()).not.toContain("offline_access");
   });
 });
 
@@ -148,6 +157,28 @@ describe("OAuth state validation", () => {
     await expect(
       handleZohoOAuthCallback({ code: "x", state: "not-a-real-state" }),
     ).rejects.toThrow(/Invalid or expired Zoho OAuth state/);
+  });
+
+  it("creates CRM auth URL with valid scope and access_type=offline", async () => {
+    process.env.USE_MOCK_ZOHO = "false";
+    process.env.ZOHO_PRODUCT = "crm";
+    process.env.ZOHO_CLIENT_ID = "test-client";
+    process.env.ZOHO_REDIRECT_URI =
+      "https://celebr8-social-media.vercel.app/api/zoho/callback";
+    delete process.env.ZOHO_OAUTH_SCOPES;
+
+    const url = await createZohoAuthUrl("user-1");
+    const parsed = new URL(url);
+    expect(parsed.pathname).toContain("/oauth/v2/auth");
+    expect(parsed.searchParams.get("scope")).toBe("ZohoCRM.modules.ALL");
+    expect(parsed.searchParams.get("access_type")).toBe("offline");
+    expect(parsed.searchParams.get("response_type")).toBe("code");
+    expect(parsed.searchParams.get("redirect_uri")).toBe(
+      "https://celebr8-social-media.vercel.app/api/zoho/callback",
+    );
+    expect(parsed.searchParams.get("client_id")).toBe("test-client");
+    expect(url).not.toContain("offline_access");
+    expect(url).not.toContain("ZOHO_CLIENT_SECRET");
   });
 
   it("creates auth URL with state CSRF token", async () => {

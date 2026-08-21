@@ -81,14 +81,46 @@ export function getZohoRedirectUri(): string {
   );
 }
 
+/** Scopes that are not valid Zoho OAuth scopes (often confused with Google). */
+const INVALID_ZOHO_SCOPES = new Set([
+  "offline_access",
+  "offline",
+  "openid",
+  "profile",
+  "email",
+]);
+
+/**
+ * Normalize Zoho OAuth scope list.
+ * Refresh tokens are requested via access_type=offline on the auth URL — never as a scope.
+ */
+export function normalizeZohoOAuthScopes(raw: string): string {
+  const parts = raw
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((s) => !INVALID_ZOHO_SCOPES.has(s.toLowerCase()));
+  // Deduplicate while preserving order
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const p of parts) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    unique.push(p);
+  }
+  return unique.join(",");
+}
+
 export function getZohoOAuthScopes(): string {
   const product = getZohoProduct();
-  if (process.env.ZOHO_OAUTH_SCOPES?.trim()) {
-    return process.env.ZOHO_OAUTH_SCOPES;
+  const fromEnv = process.env.ZOHO_OAUTH_SCOPES?.trim();
+  if (fromEnv) {
+    const normalized = normalizeZohoOAuthScopes(fromEnv);
+    if (normalized) return normalized;
   }
   if (product === "crm") {
-    // Minimum practical scopes for custom-module review records.
-    // Refresh tokens come from access_type=offline on the auth URL, not a scope.
+    // Sufficient for create/get on custom Social Media Review records.
+    // Refresh tokens: access_type=offline on the auth URL (not a scope).
     return "ZohoCRM.modules.ALL";
   }
   return "ZohoSocial.portals.ALL";
