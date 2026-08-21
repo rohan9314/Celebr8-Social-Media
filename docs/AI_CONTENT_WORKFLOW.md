@@ -83,14 +83,14 @@ Unauthorized Slack users are rejected on modal submit.
 
 ## Zoho OAuth setup
 
-1. Create a Zoho API client; set redirect URI to `/api/zoho/callback`.
-2. Configure region domains (`ZOHO_ACCOUNTS_DOMAIN`, `ZOHO_API_DOMAIN`).
-3. Visit `/api/zoho/connect` while logged into the admin session path you use.
-4. Choose `ZOHO_REVIEW_MODE`:
-   - Preferred: `native_zoho_approval` (only when capability discovery confirms support)
-   - Default fallback: `zoho_draft_with_internal_approval`
+Preferred product: **Zoho CRM** custom module (portable review records). See [ZOHO_SETUP.md](./ZOHO_SETUP.md).
 
-**Known limitation:** Zoho Social approval/draft endpoints vary by plan and region. This codebase does **not** invent undocumented endpoints. Live mode stores review packages + portal links and records approvals via Celebr8 and/or synchronized decisions. Mock Zoho covers local E2E.
+1. Create a Zoho API **Server-based** client; redirect URI `/api/zoho/callback`.
+2. Set `ZOHO_PRODUCT=crm`, region domains, module API name, and optional `ZOHO_CRM_FIELD_MAP`.
+3. Visit `/api/zoho/connect` while logged into the target Zoho org.
+4. Approval is a **Review Status** field (`Pending Review` / `Approved` / `Rejected`), synced via cron — not native Zoho Approval Process.
+
+`ZOHO_PRODUCT=social` remains for legacy portal-link mode only.
 
 ## Image generation
 

@@ -525,16 +525,25 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
   });
 
   for (const slide of refreshed) {
-    const rawAsset = slide.currentMediaAssetId
+    const currentAsset = slide.currentMediaAssetId
       ? await prisma.mediaAsset.findUnique({
           where: { id: slide.currentMediaAssetId },
         })
       : null;
-    if (!rawAsset) throw new Error(`Missing raw asset for slide ${slide.id}`);
+    if (!currentAsset) throw new Error(`Missing media asset for slide ${slide.id}`);
+
+    // Idempotent retry: do not re-compose an already-ready composed slide.
+    if (
+      slide.generationStatus === "ready" &&
+      currentAsset.type === "composed_slide" &&
+      currentAsset.status === "ready"
+    ) {
+      continue;
+    }
 
     const rawBuffer = await (
       await import("@/lib/media/storage")
-    ).readMediaBuffer(rawAsset.storageKey);
+    ).readMediaBuffer(currentAsset.storageKey);
 
     await prisma.slide.update({
       where: { id: slide.id },
@@ -558,23 +567,33 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
       mimeType: "image/png",
     });
 
-    const composedAsset = await prisma.mediaAsset.create({
-      data: {
-        initiativeId: brief.initiativeId,
-        contentBriefId,
-        slideId: slide.id,
-        type: "composed_slide",
-        storageKey: saved.storageKey,
-        publicUrl: buildLocalMediaUrl(saved.storageKey),
-        mimeType: "image/png",
-        width: brief.slideshow.width,
-        height: brief.slideshow.height,
-        fileSizeBytes: saved.fileSizeBytes,
-        checksum: saved.checksum,
-        status: "ready",
-        metadataJson: JSON.stringify({ overlayFitOk: composed.overlayFitOk }),
-      },
+    const composeKey = `compose:${contentBriefId}:${slide.id}:${currentAsset.id}`;
+    const existingComposed = await prisma.mediaAsset.findUnique({
+      where: { idempotencyKey: composeKey },
     });
+    const composedAsset =
+      existingComposed?.status === "ready"
+        ? existingComposed
+        : await prisma.mediaAsset.create({
+            data: {
+              initiativeId: brief.initiativeId,
+              contentBriefId,
+              slideId: slide.id,
+              type: "composed_slide",
+              storageKey: saved.storageKey,
+              publicUrl: buildLocalMediaUrl(saved.storageKey),
+              mimeType: "image/png",
+              width: brief.slideshow.width,
+              height: brief.slideshow.height,
+              fileSizeBytes: saved.fileSizeBytes,
+              checksum: saved.checksum,
+              status: "ready",
+              metadataJson: JSON.stringify({
+                overlayFitOk: composed.overlayFitOk,
+              }),
+              idempotencyKey: composeKey,
+            },
+          });
 
     await prisma.slide.update({
       where: { id: slide.id },

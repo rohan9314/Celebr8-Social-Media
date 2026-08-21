@@ -39,8 +39,16 @@ export function verifySlackSignature(input: {
   rawBody: string;
 }): void {
   const secret = process.env.SLACK_SIGNING_SECRET;
+  const isDeployed =
+    process.env.VERCEL === "1" ||
+    process.env.NODE_ENV === "production";
+
   if (!secret) {
-    if (featureFlags.useMockSlack() || process.env.NODE_ENV !== "production") {
+    // Never skip signature checks on a deployed app — even if USE_MOCK_SLACK=true.
+    if (isDeployed) {
+      throw new Error("SLACK_SIGNING_SECRET is not configured");
+    }
+    if (featureFlags.useMockSlack()) {
       return;
     }
     throw new Error("SLACK_SIGNING_SECRET is not configured");

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { featureFlags } from "@/lib/config/featureFlags";
 import { parseRoles } from "@/lib/auth/roles";
+import { getZohoConnectionKey } from "@/lib/zoho/config";
 
 export class ApprovalGuardError extends Error {
   constructor(message: string) {
@@ -99,7 +100,7 @@ export async function assertContentVersionPublishable(input: {
 
   if (featureFlags.zohoSubmissionEnabled()) {
     const connection = await prisma.zohoConnection.findFirst({
-      where: { organizationId: "default" },
+      where: { organizationId: getZohoConnectionKey() },
       orderBy: { updatedAt: "desc" },
     });
     if (

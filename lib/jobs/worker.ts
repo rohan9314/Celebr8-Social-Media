@@ -10,7 +10,7 @@ import {
   runGenerateCampaignStrategy,
   runGenerateContentBriefs,
 } from "@/lib/workflow/contentPipeline";
-import { submitContentToZoho } from "@/lib/zoho/client";
+import { submitContentToZoho, syncZohoReviewDecisions } from "@/lib/zoho/client";
 import { sendLifecycleSlackNotification } from "@/lib/slack/initiativeIntake";
 import { processRevision } from "@/lib/workflow/revisionService";
 import { scheduleApprovedContent } from "@/lib/workflow/publishing";
@@ -57,8 +57,8 @@ export async function processJobByIdPayload(
       });
       break;
     case "SYNC_ZOHO_STATUS":
-      // Polling stub — live Zoho Social status APIs are account-specific.
       if (!featureFlags.zohoStatusSyncEnabled()) return;
+      await syncZohoReviewDecisions();
       break;
     case "GENERATE_SLIDE_IMAGE":
     case "COMPOSE_SLIDE":

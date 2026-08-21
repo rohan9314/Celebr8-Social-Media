@@ -77,10 +77,10 @@ export function assertMediumImageCounts(input: {
   if (
     (requiredMedium === "slideshow_video" ||
       (requiredMedium === "carousel" && convertCarouselToVideo)) &&
-    imageCount < 2
+    imageCount < 1
   ) {
     throw new Error(
-      `slideshow_video requires at least two ordered images (got ${imageCount})`,
+      `slideshow_video requires at least one ordered image (got ${imageCount})`,
     );
   }
 }

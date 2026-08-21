@@ -7,6 +7,10 @@ import {
 import { assertSlackCreatorAllowed } from "@/lib/auth/roles";
 import { featureFlags } from "@/lib/config/featureFlags";
 
+export const runtime = "nodejs";
+/** Slack slash commands must respond within ~3s; views.open is the only network call. */
+export const maxDuration = 10;
+
 export async function POST(req: NextRequest) {
   if (!featureFlags.slackInitiativeIntakeEnabled()) {
     return NextResponse.json(
@@ -38,12 +42,10 @@ export async function POST(req: NextRequest) {
     try {
       assertSlackCreatorAllowed(userId);
       await openSlackModal(triggerId);
-      // Empty 200 within 3s — Slack opens the modal via views.open.
       return new NextResponse("", { status: 200 });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to open modal";
-      // Never leak stack traces to Slack.
       return NextResponse.json({
         response_type: "ephemeral",
         text: message.includes("not authorized")

@@ -54,9 +54,15 @@ describe("required medium routing", () => {
     expect(() =>
       assertMediumImageCounts({
         requiredMedium: "slideshow_video",
+        imageCount: 0,
+      }),
+    ).toThrow(/at least one/);
+    expect(() =>
+      assertMediumImageCounts({
+        requiredMedium: "slideshow_video",
         imageCount: 1,
       }),
-    ).toThrow(/at least two/);
+    ).not.toThrow();
   });
 
   it("round-trips medium ↔ content type", () => {

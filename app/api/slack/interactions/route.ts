@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import {
   handleInitiativeModalSubmission,
   openSlackModal,
@@ -6,6 +6,33 @@ import {
   SLACK_MODAL_CALLBACK_ID,
 } from "@/lib/slack/initiativeIntake";
 import { featureFlags } from "@/lib/config/featureFlags";
+
+export const runtime = "nodejs";
+/** Acknowledge Slack quickly; heavy Hermes/media work continues via after() + job queue. */
+export const maxDuration = 30;
+
+/**
+ * Kick a few queued jobs after the Slack response is sent.
+ * Does not wait for full media generation — that continues via cron/worker.
+ */
+function kickBackgroundJobs(): void {
+  after(async () => {
+    try {
+      const { runWorkerOnce } = await import("@/lib/jobs/worker");
+      // Start strategy (and follow-ons if they finish quickly). Cap to avoid
+      // burning the whole serverless budget on one Slack submit.
+      for (let i = 0; i < 3; i++) {
+        const did = await runWorkerOnce();
+        if (!did) break;
+      }
+    } catch (error) {
+      console.error(
+        "[slack] background job kick failed:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  });
+}
 
 export async function POST(req: NextRequest) {
   if (!featureFlags.slackInitiativeIntakeEnabled()) {
@@ -76,6 +103,9 @@ export async function POST(req: NextRequest) {
         view: payload.view,
         channel: payload.channel,
       });
+      // Enqueue already happened inside createInitiative; kick the worker
+      // after responding so Slack's 3s budget is not spent on Hermes.
+      kickBackgroundJobs();
       return NextResponse.json({ response_action: "clear" });
     } catch (error) {
       const message =

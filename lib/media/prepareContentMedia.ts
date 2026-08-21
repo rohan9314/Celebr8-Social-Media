@@ -15,8 +15,11 @@ import {
 } from "@/lib/media/renderPlan";
 import { getSlideshowRenderer } from "@/lib/media/slideshowRenderer";
 import {
+  buildOrderedSlideshowSequence,
+  defaultSlideDurationSeconds,
+} from "@/lib/media/slideshowSequence";
+import {
   buildLocalMediaUrl,
-  mediaAbsolutePath,
   saveMediaBuffer,
 } from "@/lib/media/storage";
 import type { MediaAsset, RequiredMedium } from "@/lib/generated/prisma";
@@ -213,24 +216,54 @@ export async function prepareContentMedia(
   if (!featureFlags.slideshowRenderingEnabled()) {
     throw new Error("SLIDESHOW_RENDERING_ENABLED is false");
   }
+  if (!brief.slideshow?.slides?.length) {
+    throw new Error("slideshow_video brief has no planned slides");
+  }
 
-  const width = brief.slideshow?.width ?? 1080;
-  const height = brief.slideshow?.height ?? 1920;
+  // Wait for ALL planned slides: fail closed if any image is missing.
+  const orderedSlides = await buildOrderedSlideshowSequence({
+    expectedSlides: brief.slideshow.slides.map((s) => ({
+      id: s.id,
+      slideNumber: s.slideNumber,
+      currentMediaAssetId: s.currentMediaAssetId,
+      durationSeconds:
+        s.durationSeconds > 0
+          ? s.durationSeconds
+          : defaultSlideDurationSeconds(),
+      motionEffect: s.motionEffect,
+      transitionEffect: s.transitionEffect,
+      overlayText: s.overlayText,
+      generationStatus: s.generationStatus,
+    })),
+    composedAssets: uniqueComposed,
+  });
+
+  console.info(
+    JSON.stringify({
+      event: "slideshow_sequence_ready",
+      initiativeId: brief.initiativeId,
+      contentBriefId,
+      expectedSlideCount: brief.slideshow.slides.length,
+      receivedSlideCount: orderedSlides.length,
+      sceneIndexes: orderedSlides.map((s) => s.sceneIndex),
+      slideNumbers: orderedSlides.map((s) => s.slideNumber),
+    }),
+  );
+
+  const width = brief.slideshow.width ?? 1080;
+  const height = brief.slideshow.height ?? 1920;
   const planInput = {
     contentId: contentBriefId,
     width,
     height,
-    slides: uniqueComposed.map((asset, index) => {
-      const slide = brief.slideshow?.slides.find((s) => s.id === asset.slideId);
-      return {
-        imageAssetId: asset.id,
-        order: slide?.slideNumber ?? index + 1,
-        durationSeconds: slide?.durationSeconds,
-        motionEffect: slide?.motionEffect,
-        transitionEffect: slide?.transitionEffect,
-        overlayText: slide?.overlayText ?? undefined,
-      };
-    }),
+    slides: orderedSlides.map((s) => ({
+      imageAssetId: s.imageAssetId,
+      order: s.slideNumber,
+      durationSeconds: s.durationSeconds,
+      motionEffect: s.motionEffect,
+      transitionEffect: s.transitionEffect,
+      overlayText: s.overlayText,
+    })),
   };
 
   const generator = getRenderPlanGenerator();
@@ -256,11 +289,27 @@ export async function prepareContentMedia(
       hashtags: JSON.parse(brief.hashtagsJson) as string[],
       renderedAssetId: video.id,
       thumbnailAssetId: thumb?.id ?? video.id,
-      platformMetadata: { requiredMedium, reusedRenderKey: renderKey },
+      platformMetadata: {
+        requiredMedium: "slideshow_video",
+        mediaKind: "slideshow_video",
+        primaryAssetType: "video/mp4",
+        reusedRenderKey: renderKey,
+      },
     });
+    console.info(
+      JSON.stringify({
+        event: "slideshow_render_reused",
+        initiativeId: brief.initiativeId,
+        contentBriefId,
+        renderKey,
+        videoAssetId: video.id,
+      }),
+    );
     return {
       requiredMedium: "slideshow_video",
-      mediaAssets: uniqueComposed,
+      mediaAssets: orderedSlides.map(
+        (s) => uniqueComposed.find((a) => a.id === s.imageAssetId)!,
+      ),
       renderedVideoAsset: video,
       thumbnailAsset: thumb,
       renderPlan: plan,
@@ -317,27 +366,78 @@ export async function prepareContentMedia(
   const outputPath = path.join(outDir, `slideshow-${planHash}.mp4`);
   const thumbnailPath = path.join(outDir, `thumbnail-${planHash}.jpg`);
 
-  const renderer = getSlideshowRenderer();
-  const renderResult = await renderer.render({
-    contentId: contentBriefId,
-    width: plan.width,
-    height: plan.height,
-    fps: plan.fps,
-    slides: plan.slides.map((s) => {
-      const asset = uniqueComposed.find((a) => a.id === s.imageAssetId)!;
-      const slide = brief.slideshow?.slides.find((x) => x.id === asset.slideId);
+  // Map plan → renderer strictly by sorted order + asset id; never by async/DB order.
+  const byAssetId = new Map(
+    orderedSlides.map((o) => [o.imageAssetId, o] as const),
+  );
+  const renderSlides = [...plan.slides]
+    .sort((a, b) => a.order - b.order)
+    .map((s, index) => {
+      const ordered = byAssetId.get(s.imageAssetId);
+      if (!ordered) {
+        throw new Error(
+          `Render plan references missing composed asset ${s.imageAssetId}`,
+        );
+      }
+      if (ordered.sceneIndex !== index) {
+        throw new Error(
+          `Slide order mismatch: plan order ${index + 1} maps to sceneIndex ${ordered.sceneIndex}`,
+        );
+      }
       return {
-        slideId: slide?.id ?? s.imageAssetId,
-        imagePath: mediaAbsolutePath(asset.storageKey),
+        slideId: ordered.slideId,
+        imagePath: ordered.imagePath,
         durationSeconds: s.durationSeconds,
         overlayText: s.overlayText,
         motionEffect: s.motionEffect,
         transitionEffect: s.transitionEffect,
+        sceneIndex: ordered.sceneIndex,
       };
-    }),
-    outputPath,
-    thumbnailPath,
-  });
+    });
+  if (renderSlides.length !== orderedSlides.length) {
+    throw new Error(
+      `Render slide count ${renderSlides.length} != expected ${orderedSlides.length}`,
+    );
+  }
+
+  let renderResult;
+  try {
+    const renderer = getSlideshowRenderer();
+    renderResult = await renderer.render({
+      contentId: contentBriefId,
+      width: plan.width,
+      height: plan.height,
+      fps: plan.fps,
+      slides: renderSlides,
+      outputPath,
+      thumbnailPath,
+      logContext: {
+        initiativeId: brief.initiativeId,
+        contentBriefId,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await prisma.mediaRender.update({
+      where: { id: mediaRender.id },
+      data: {
+        status: "failed",
+        errorCode: "RENDER_FAILED",
+        errorMessage: message.slice(0, 500),
+        completedAt: new Date(),
+      },
+    });
+    console.error(
+      JSON.stringify({
+        event: "slideshow_render_failed",
+        initiativeId: brief.initiativeId,
+        contentBriefId,
+        renderKey,
+        error: message,
+      }),
+    );
+    throw error;
+  }
 
   const videoBuf = await fs.readFile(renderResult.videoPath);
   const thumbBuf = await fs.readFile(renderResult.thumbnailPath);
@@ -379,6 +479,7 @@ export async function prepareContentMedia(
           renderKey,
           planHash,
           usedFixture: renderResult.usedFixture,
+          sceneIndexes: orderedSlides.map((s) => s.sceneIndex),
           log: renderResult.log,
         }),
         idempotencyKey: `render:${renderKey}`,
@@ -424,6 +525,10 @@ export async function prepareContentMedia(
     thumbnailAssetId: thumbAsset.id,
     platformMetadata: {
       requiredMedium: "slideshow_video",
+      mediaKind: "slideshow_video",
+      primaryAssetType: "video/mp4",
+      primaryMediaAssetId: videoAsset.id,
+      sourceSlideAssetIds: orderedSlides.map((s) => s.imageAssetId),
       renderKey,
       planHash,
     },
@@ -448,12 +553,27 @@ export async function prepareContentMedia(
       requiredMedium: "slideshow_video",
       renderKey,
       videoAssetId: videoAsset.id,
+      sceneCount: orderedSlides.length,
     },
   });
 
+  console.info(
+    JSON.stringify({
+      event: "slideshow_mp4_ready",
+      initiativeId: brief.initiativeId,
+      contentBriefId,
+      renderKey,
+      videoAssetId: videoAsset.id,
+      durationSeconds: renderResult.durationSeconds,
+      outputKey: videoSaved.storageKey,
+    }),
+  );
+
   return {
     requiredMedium: "slideshow_video",
-    mediaAssets: uniqueComposed,
+    mediaAssets: orderedSlides.map(
+      (s) => uniqueComposed.find((a) => a.id === s.imageAssetId)!,
+    ),
     renderedVideoAsset: videoAsset,
     thumbnailAsset: thumbAsset,
     renderPlan: plan,

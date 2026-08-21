@@ -19,6 +19,7 @@ export interface SlideshowRenderInput {
     overlayText?: string;
     motionEffect: MotionEffect;
     transitionEffect: TransitionEffect;
+    sceneIndex?: number;
   }>;
   audio?: {
     path: string;
@@ -28,6 +29,11 @@ export interface SlideshowRenderInput {
   };
   outputPath: string;
   thumbnailPath: string;
+  logContext?: {
+    initiativeId?: string;
+    contentBriefId?: string;
+    jobId?: string;
+  };
 }
 
 export interface SlideshowRenderResult {
@@ -60,11 +66,13 @@ export class FfmpegSlideshowRenderer implements SlideshowRenderer {
           transitionEffect: s.transitionEffect,
           width: input.width,
           height: input.height,
+          sceneIndex: s.sceneIndex,
         })),
         width: input.width,
         height: input.height,
         outputPath: input.outputPath,
         thumbnailPath: input.thumbnailPath,
+        logContext: input.logContext,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(

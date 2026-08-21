@@ -92,8 +92,8 @@ export function buildDeterministicRenderPlan(
   const maxSlides = Number(process.env.SLIDESHOW_MAX_SLIDES ?? "20");
   const maxDuration = Number(process.env.SLIDESHOW_MAX_DURATION_SECONDS ?? "120");
 
-  if (input.slides.length < 2) {
-    throw new Error("slideshow_video render plan requires at least two images");
+  if (input.slides.length < 1) {
+    throw new Error("slideshow_video render plan requires at least one image");
   }
   if (input.slides.length > maxSlides) {
     throw new Error(`Too many slides (${input.slides.length} > ${maxSlides})`);

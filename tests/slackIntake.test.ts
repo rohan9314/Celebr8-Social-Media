@@ -113,6 +113,29 @@ describe("Slack signature verification", () => {
       }),
     ).toThrow(/Missing Slack signature/);
   });
+
+  it("requires signing secret when VERCEL=1 even if USE_MOCK_SLACK=true", () => {
+    delete process.env.SLACK_SIGNING_SECRET;
+    process.env.USE_MOCK_SLACK = "true";
+    process.env.VERCEL = "1";
+    expect(() =>
+      verifySlackSignature({
+        signature: "v0=abc",
+        timestamp: String(Math.floor(Date.now() / 1000)),
+        rawBody: "x=1",
+      }),
+    ).toThrow(/SLACK_SIGNING_SECRET/);
+    delete process.env.VERCEL;
+  });
+});
+
+describe("/new-initiative command contract", () => {
+  it("accepts /new-initiative in the command allowlist", async () => {
+    const { SLACK_INITIATIVE_COMMANDS } = await import(
+      "@/lib/slack/initiativeIntake"
+    );
+    expect(SLACK_INITIATIVE_COMMANDS).toContain("/new-initiative");
+  });
 });
 
 describe("preferred medium → deliverables", () => {

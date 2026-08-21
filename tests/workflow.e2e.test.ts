@@ -29,7 +29,9 @@ beforeAll(() => {
   process.env.PUBLISHING_ENABLED = "true";
   process.env.CELEBR8_SLACK_INITIATIVE_CREATOR_USER_IDS = "U_TEST_CREATOR";
   process.env.CELEBR8_SLACK_APPROVER_USER_IDS = "U_TEST_APPROVER";
-  process.env.DATABASE_URL = process.env.DATABASE_URL ?? "file:./prisma/dev.db";
+  process.env.DATABASE_URL =
+    process.env.DATABASE_URL ??
+    "postgresql://celebr8:celebr8@localhost:5432/celebr8?schema=public";
 });
 
 describe("Hermes schemas", () => {

@@ -2,12 +2,14 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // better-sqlite3 is a native module; bundling it breaks bindings (__filename)
-  // and surfaces as: Cannot read properties of undefined (reading 'indexOf')
+  // Native / driver packages must not be bundled by Next/Turbopack.
   serverExternalPackages: [
+    "pg",
+    "@prisma/adapter-pg",
+    "@prisma/client",
+    // Legacy SQLite packages may still be in node_modules; keep externalized.
     "better-sqlite3",
     "@prisma/adapter-better-sqlite3",
-    "@prisma/client",
   ],
 };
 
