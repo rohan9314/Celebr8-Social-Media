@@ -24,6 +24,9 @@ export const featureFlags = {
   useMockZoho: () => envFlag("USE_MOCK_ZOHO", false),
   useMockSlack: () => envFlag("USE_MOCK_SLACK", false),
   useFixtureRenderer: () => envFlag("USE_FIXTURE_RENDERER", false),
+  /** Generative T2V — never used for standard slideshow stitching. */
+  aiVideoGenerationEnabled: () =>
+    envFlag("AI_VIDEO_GENERATION_ENABLED", false),
 };
 
 export function getSlackApproverUserIds(): string[] {

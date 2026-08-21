@@ -6,15 +6,19 @@ const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
 function resolveDatabaseUrl(): string {
   const raw = process.env.DATABASE_URL ?? "file:./prisma/dev.db";
-  if (raw.startsWith("file:./") || raw.startsWith("file:../")) {
-    const relative = raw.replace(/^file:/, "");
-    return `file:${path.resolve(process.cwd(), relative)}`;
+  if (!raw.startsWith("file:")) {
+    return `file:${path.resolve(process.cwd(), raw)}`;
+  }
+  const withoutScheme = raw.slice("file:".length);
+  if (withoutScheme.startsWith("./") || withoutScheme.startsWith("../")) {
+    return `file:${path.resolve(process.cwd(), withoutScheme)}`;
   }
   return raw;
 }
 
 function createClient(): PrismaClient {
-  const adapter = new PrismaBetterSqlite3({ url: resolveDatabaseUrl() });
+  const url = resolveDatabaseUrl();
+  const adapter = new PrismaBetterSqlite3({ url });
   return new PrismaClient({ adapter });
 }
 

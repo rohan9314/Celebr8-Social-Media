@@ -271,6 +271,29 @@ export async function submitContentToZoho(contentBriefId: string): Promise<void>
       "https://social.zoho.com/";
   }
 
+  const mediaIds: string[] = [];
+  try {
+    const meta = JSON.parse(version.platformMetadataJson) as {
+      requiredMedium?: string;
+      carouselAssetIds?: string[];
+      mediaKind?: string;
+    };
+    if (meta.carouselAssetIds?.length) {
+      mediaIds.push(...meta.carouselAssetIds);
+    }
+  } catch {
+    // ignore
+  }
+  if (!mediaIds.length) {
+    if (version.renderedAssetId) mediaIds.push(version.renderedAssetId);
+    if (
+      version.thumbnailAssetId &&
+      version.thumbnailAssetId !== version.renderedAssetId
+    ) {
+      mediaIds.push(version.thumbnailAssetId);
+    }
+  }
+
   const pkg = await prisma.zohoReviewPackage.create({
     data: {
       initiativeId: brief.initiativeId,
@@ -282,9 +305,7 @@ export async function submitContentToZoho(contentBriefId: string): Promise<void>
       objective: brief.objective,
       caption: version.caption,
       hashtagsJson: version.hashtagsJson,
-      mediaAssetIdsJson: JSON.stringify(
-        [version.renderedAssetId, version.thumbnailAssetId].filter(Boolean),
-      ),
+      mediaAssetIdsJson: JSON.stringify(mediaIds),
       proposedPublishAt: brief.proposedPublishAt,
       zohoPortalId: process.env.ZOHO_SOCIAL_PORTAL_ID,
       zohoBrandId: process.env.ZOHO_SOCIAL_BRAND_ID,

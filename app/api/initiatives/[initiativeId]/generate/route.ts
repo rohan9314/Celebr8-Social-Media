@@ -1,0 +1,94 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/db";
+import { enqueueJob } from "@/lib/jobs/queue";
+import { runWorkerOnce } from "@/lib/jobs/worker";
+import { featureFlags } from "@/lib/config/featureFlags";
+
+/**
+ * Kick (or resume) generation for an initiative and process queued jobs
+ * until idle or max steps. Used by the UI so users never need a manual
+ * "Process jobs" step.
+ */
+export async function POST(
+  _req: Request,
+  ctx: { params: Promise<{ initiativeId: string }> },
+) {
+  if (!featureFlags.aiContentWorkflowEnabled()) {
+    return NextResponse.json({ error: "Workflow disabled" }, { status: 503 });
+  }
+
+  const { initiativeId } = await ctx.params;
+  const initiative = await prisma.initiative.findUnique({
+    where: { id: initiativeId },
+    include: {
+      strategy: true,
+      contentBriefs: { select: { id: true } },
+      jobs: {
+        where: { status: { in: ["pending", "running", "failed"] } },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      },
+    },
+  });
+
+  if (!initiative) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  // Ensure strategy job exists / is re-queued if it failed.
+  if (!initiative.strategy) {
+    await enqueueJob({
+      type: "GENERATE_CAMPAIGN_STRATEGY",
+      initiativeId,
+      payload: { initiativeId },
+      idempotencyKey: `strategy:${initiativeId}`,
+    });
+  } else if (
+    initiative.strategy.status === "approved" &&
+    initiative.contentBriefs.length === 0
+  ) {
+    await enqueueJob({
+      type: "GENERATE_CONTENT_BRIEFS",
+      initiativeId,
+      payload: { initiativeId },
+      idempotencyKey: `briefs:${initiativeId}`,
+    });
+  }
+
+  // Unstick any currently running jobs for this initiative.
+  await prisma.job.updateMany({
+    where: { initiativeId, status: "running" },
+    data: {
+      status: "pending",
+      nextRunAt: new Date(),
+      errorMessage: "Requeued for generation",
+    },
+  });
+
+  let processed = 0;
+  // Keep each request short; the initiative page keeps calling this until done.
+  const max = 5;
+  for (let i = 0; i < max; i++) {
+    const did = await runWorkerOnce();
+    if (!did) break;
+    processed += 1;
+  }
+
+  const refreshed = await prisma.initiative.findUnique({
+    where: { id: initiativeId },
+    include: {
+      strategy: { select: { status: true, centralIdea: true } },
+      _count: { select: { contentBriefs: true } },
+      jobs: {
+        where: { status: { in: ["pending", "running", "failed"] } },
+        select: { id: true, type: true, status: true, errorMessage: true },
+        take: 10,
+      },
+    },
+  });
+
+  return NextResponse.json({
+    processed,
+    initiative: refreshed,
+  });
+}

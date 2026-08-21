@@ -1,13 +1,37 @@
 import { createHmac, timingSafeEqual } from "crypto";
-import { featureFlags, getSlackStatusChannelId } from "@/lib/config/featureFlags";
+import {
+  featureFlags,
+  getSlackStatusChannelId,
+} from "@/lib/config/featureFlags";
 import {
   assertSlackCreatorAllowed,
   findOrCreateUserFromSlack,
 } from "@/lib/auth/roles";
-import { createInitiative } from "@/lib/workflow/initiativeService";
-import type { WorkflowPlatform } from "@/lib/workflow/platforms";
+import {
+  createInitiative,
+  type CreateInitiativeInput,
+} from "@/lib/workflow/initiativeService";
+import {
+  WORKFLOW_PLATFORMS,
+  type RequestedDeliverables,
+  type WorkflowPlatform,
+} from "@/lib/workflow/platforms";
 import { prisma } from "@/lib/db";
 import { writeAuditEvent } from "@/lib/audit/auditLog";
+
+export const SLACK_INITIATIVE_COMMANDS = [
+  "/new-initiative",
+  "/celebr8-initiative",
+] as const;
+
+export const SLACK_MODAL_CALLBACK_ID = "celebr8_initiative_modal";
+
+export type PreferredMedium =
+  | "hermes_decide"
+  | "still_image"
+  | "carousel"
+  | "slideshow_video"
+  | "mixed";
 
 export function verifySlackSignature(input: {
   signature: string | null;
@@ -37,147 +61,158 @@ export function verifySlackSignature(input: {
   }
 }
 
+/** Sign a body the same way Slack does (for tests). */
+export function signSlackBody(
+  rawBody: string,
+  timestamp: string,
+  secret: string,
+): string {
+  const base = `v0:${timestamp}:${rawBody}`;
+  return `v0=${createHmac("sha256", secret).update(base).digest("hex")}`;
+}
+
 export function buildInitiativeModalView(triggerId?: string) {
   return {
     trigger_id: triggerId,
     view: {
       type: "modal",
-      callback_id: "celebr8_initiative_modal",
-      title: { type: "plain_text", text: "Celebr8 Initiative" },
-      submit: { type: "plain_text", text: "Submit" },
+      callback_id: SLACK_MODAL_CALLBACK_ID,
+      title: { type: "plain_text", text: "New Initiative" },
+      submit: { type: "plain_text", text: "Create" },
       close: { type: "plain_text", text: "Cancel" },
       blocks: [
         {
           type: "input",
           block_id: "name",
           label: { type: "plain_text", text: "Initiative name" },
-          element: { type: "plain_text_input", action_id: "value" },
-        },
-        {
-          type: "input",
-          block_id: "objective",
-          label: { type: "plain_text", text: "Business objective" },
-          element: { type: "plain_text_input", action_id: "value", multiline: true },
-        },
-        {
-          type: "input",
-          block_id: "audience",
-          label: { type: "plain_text", text: "Target audience" },
-          element: { type: "plain_text_input", action_id: "value" },
-        },
-        {
-          type: "input",
-          block_id: "primary_message",
-          label: { type: "plain_text", text: "Primary message" },
-          element: { type: "plain_text_input", action_id: "value", multiline: true },
-        },
-        {
-          type: "input",
-          block_id: "platforms",
-          label: { type: "plain_text", text: "Platforms" },
           element: {
-            type: "multi_static_select",
+            type: "plain_text_input",
             action_id: "value",
-            options: [
-              "instagram",
-              "facebook",
-              "linkedin",
-              "tiktok",
-              "youtube_shorts",
-              "x",
-              "pinterest",
-            ].map((p) => ({
-              text: { type: "plain_text", text: p },
-              value: p,
-            })),
+            placeholder: {
+              type: "plain_text",
+              text: "e.g. Mother's Day family memories",
+            },
           },
         },
         {
           type: "input",
-          block_id: "start_date",
+          block_id: "description",
+          label: {
+            type: "plain_text",
+            text: "Description / objective (primary input)",
+          },
+          element: {
+            type: "plain_text_input",
+            action_id: "value",
+            multiline: true,
+            placeholder: {
+              type: "plain_text",
+              text: "What should this campaign achieve? Who is it for? Key message?",
+            },
+          },
+        },
+        {
+          type: "input",
+          block_id: "audience",
           optional: true,
-          label: { type: "plain_text", text: "Campaign start date (YYYY-MM-DD)" },
-          element: { type: "plain_text_input", action_id: "value" },
+          label: { type: "plain_text", text: "Target audience (optional)" },
+          element: {
+            type: "plain_text_input",
+            action_id: "value",
+            placeholder: {
+              type: "plain_text",
+              text: "e.g. Adult children of aging parents",
+            },
+          },
         },
         {
           type: "input",
-          block_id: "end_date",
-          optional: true,
-          label: { type: "plain_text", text: "Campaign end date (YYYY-MM-DD)" },
-          element: { type: "plain_text_input", action_id: "value" },
+          block_id: "platform",
+          label: { type: "plain_text", text: "Platform" },
+          element: {
+            type: "static_select",
+            action_id: "value",
+            options: WORKFLOW_PLATFORMS.map((p) => ({
+              text: { type: "plain_text", text: p.replaceAll("_", " ") },
+              value: p,
+            })),
+            initial_option: {
+              text: { type: "plain_text", text: "instagram" },
+              value: "instagram",
+            },
+          },
         },
         {
           type: "input",
-          block_id: "tone",
-          label: { type: "plain_text", text: "Tone" },
-          element: { type: "plain_text_input", action_id: "value" },
+          block_id: "post_count",
+          label: { type: "plain_text", text: "Desired number of posts" },
+          element: {
+            type: "plain_text_input",
+            action_id: "value",
+            initial_value: "3",
+          },
         },
         {
           type: "input",
-          block_id: "cta",
-          optional: true,
-          label: { type: "plain_text", text: "Call to action" },
-          element: { type: "plain_text_input", action_id: "value" },
-        },
-        {
-          type: "input",
-          block_id: "slideshow_count",
-          label: { type: "plain_text", text: "Slideshow videos" },
-          element: { type: "plain_text_input", action_id: "value", initial_value: "1" },
-        },
-        {
-          type: "input",
-          block_id: "image_count",
-          label: { type: "plain_text", text: "Image posts" },
-          element: { type: "plain_text_input", action_id: "value", initial_value: "0" },
-        },
-        {
-          type: "input",
-          block_id: "carousel_count",
-          label: { type: "plain_text", text: "Carousel posts" },
-          element: { type: "plain_text_input", action_id: "value", initial_value: "0" },
-        },
-        {
-          type: "input",
-          block_id: "text_count",
-          label: { type: "plain_text", text: "Text posts" },
-          element: { type: "plain_text_input", action_id: "value", initial_value: "0" },
-        },
-        {
-          type: "input",
-          block_id: "source_materials",
-          optional: true,
-          label: { type: "plain_text", text: "Source material / links" },
-          element: { type: "plain_text_input", action_id: "value", multiline: true },
-        },
-        {
-          type: "input",
-          block_id: "special_instructions",
-          optional: true,
-          label: { type: "plain_text", text: "Special instructions" },
-          element: { type: "plain_text_input", action_id: "value", multiline: true },
-        },
-        {
-          type: "input",
-          block_id: "strategy_approval",
-          label: { type: "plain_text", text: "Require strategy approval before media?" },
+          block_id: "preferred_medium",
+          label: { type: "plain_text", text: "Preferred medium" },
           element: {
             type: "static_select",
             action_id: "value",
             options: [
               {
-                text: { type: "plain_text", text: "Yes" },
-                value: "yes",
+                text: { type: "plain_text", text: "Let Hermes decide" },
+                value: "hermes_decide",
               },
               {
-                text: { type: "plain_text", text: "No" },
-                value: "no",
+                text: { type: "plain_text", text: "Still image" },
+                value: "still_image",
+              },
+              {
+                text: { type: "plain_text", text: "Carousel" },
+                value: "carousel",
+              },
+              {
+                text: { type: "plain_text", text: "Slideshow video" },
+                value: "slideshow_video",
+              },
+              {
+                text: { type: "plain_text", text: "Mixed" },
+                value: "mixed",
               },
             ],
             initial_option: {
-              text: { type: "plain_text", text: "Yes" },
-              value: "yes",
+              text: { type: "plain_text", text: "Let Hermes decide" },
+              value: "hermes_decide",
             },
+          },
+        },
+        {
+          type: "input",
+          block_id: "tone",
+          optional: true,
+          label: { type: "plain_text", text: "Tone / style (optional)" },
+          element: {
+            type: "plain_text_input",
+            action_id: "value",
+            placeholder: {
+              type: "plain_text",
+              text: "e.g. warm, hopeful, documentary",
+            },
+          },
+        },
+        {
+          type: "input",
+          block_id: "additional_instructions",
+          optional: true,
+          label: {
+            type: "plain_text",
+            text: "Additional instructions (optional)",
+          },
+          element: {
+            type: "plain_text_input",
+            action_id: "value",
+            multiline: true,
           },
         },
       ],
@@ -185,9 +220,162 @@ export function buildInitiativeModalView(triggerId?: string) {
   };
 }
 
-function fieldText(values: Record<string, unknown>, blockId: string): string {
-  const block = values[blockId] as { value?: { value?: string } } | undefined;
+export function fieldPlainText(
+  values: Record<string, unknown>,
+  blockId: string,
+): string {
+  const block = values[blockId] as
+    | { value?: { value?: string | null } }
+    | undefined;
   return block?.value?.value?.trim() ?? "";
+}
+
+export function fieldStaticSelect(
+  values: Record<string, unknown>,
+  blockId: string,
+): string {
+  const block = values[blockId] as
+    | { value?: { selected_option?: { value?: string } } }
+    | undefined;
+  return block?.value?.selected_option?.value?.trim() ?? "";
+}
+
+/**
+ * Map preferred medium + post count into the existing requestedDeliverables
+ * shape used by Hermes planning and prepareContentMedia routing.
+ */
+export function deliverablesFromPreferredMedium(
+  medium: PreferredMedium | string,
+  postCount: number,
+): RequestedDeliverables {
+  const n = Math.max(1, Math.min(20, Math.floor(postCount) || 1));
+
+  switch (medium) {
+    case "still_image":
+      return {
+        slideshowVideos: 0,
+        imagePosts: n,
+        carouselPosts: 0,
+        textPosts: 0,
+      };
+    case "carousel":
+      return {
+        slideshowVideos: 0,
+        imagePosts: 0,
+        carouselPosts: n,
+        textPosts: 0,
+      };
+    case "slideshow_video":
+      return {
+        slideshowVideos: n,
+        imagePosts: 0,
+        carouselPosts: 0,
+        textPosts: 0,
+      };
+    case "mixed": {
+      // Spread across stills / carousels / slideshows; never force all to video.
+      const slideshowVideos = Math.max(1, Math.floor(n / 3));
+      const carouselPosts = Math.max(0, Math.floor(n / 3));
+      const imagePosts = Math.max(0, n - slideshowVideos - carouselPosts);
+      return { slideshowVideos, imagePosts, carouselPosts, textPosts: 0 };
+    }
+    case "hermes_decide":
+    default:
+      // Let planning defaults apply, but keep total near the requested count.
+      return {
+        slideshowVideos: Math.max(1, Math.ceil(n / 2)),
+        imagePosts: Math.max(0, Math.floor(n / 2)),
+        carouselPosts: 0,
+        textPosts: 0,
+      };
+  }
+}
+
+export function parsePreferredMedium(raw: string): PreferredMedium {
+  if (
+    raw === "still_image" ||
+    raw === "carousel" ||
+    raw === "slideshow_video" ||
+    raw === "mixed" ||
+    raw === "hermes_decide"
+  ) {
+    return raw;
+  }
+  return "hermes_decide";
+}
+
+/** Convert Slack modal state.values → CreateInitiativeInput (no side effects). */
+export function slackModalValuesToCreateInput(
+  values: Record<string, unknown>,
+  meta: {
+    slackUserId: string;
+    createdByUserId: string;
+    slackWorkspaceId?: string;
+    slackChannelId?: string;
+    viewId?: string;
+  },
+): CreateInitiativeInput {
+  const name = fieldPlainText(values, "name");
+  const description = fieldPlainText(values, "description");
+  if (!name) throw new Error("Initiative name is required");
+  if (!description) throw new Error("Description / objective is required");
+
+  const audienceRaw = fieldPlainText(values, "audience");
+  const targetAudience = audienceRaw
+    ? audienceRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : ["General audience"];
+
+  const platformRaw = fieldStaticSelect(values, "platform") || "instagram";
+  if (!(WORKFLOW_PLATFORMS as readonly string[]).includes(platformRaw)) {
+    throw new Error(`Unsupported platform: ${platformRaw}`);
+  }
+  const platforms = [platformRaw as WorkflowPlatform];
+
+  const postCount = Number(fieldPlainText(values, "post_count") || "3");
+  if (!Number.isFinite(postCount) || postCount < 1) {
+    throw new Error("Desired number of posts must be a positive number");
+  }
+
+  const preferredMedium = parsePreferredMedium(
+    fieldStaticSelect(values, "preferred_medium") || "hermes_decide",
+  );
+  const requestedDeliverables = deliverablesFromPreferredMedium(
+    preferredMedium,
+    postCount,
+  );
+
+  const tone = fieldPlainText(values, "tone");
+  const extra = fieldPlainText(values, "additional_instructions");
+  const specialInstructions = [
+    `Preferred medium: ${preferredMedium}`,
+    extra || undefined,
+  ].filter(Boolean) as string[];
+
+  return {
+    name,
+    objective: description,
+    primaryMessage: description.slice(0, 500),
+    targetAudience,
+    platforms,
+    tones: tone
+      ? tone
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : ["warm"],
+    requestedDeliverables,
+    specialInstructions,
+    strategyApprovalRequired: false,
+    createdFrom: "slack",
+    createdByUserId: meta.createdByUserId,
+    slackWorkspaceId: meta.slackWorkspaceId,
+    slackChannelId: meta.slackChannelId ?? getSlackStatusChannelId(),
+    slackUserId: meta.slackUserId,
+    idempotencyKey: `slack-modal:${meta.slackUserId}:${meta.viewId ?? name}`,
+  };
 }
 
 export async function handleInitiativeModalSubmission(payload: {
@@ -202,65 +390,22 @@ export async function handleInitiativeModalSubmission(payload: {
     displayName: payload.user.name ?? payload.user.username,
   });
 
-  const values = payload.view.state.values;
-  const platformsBlock = values.platforms as {
-    value?: { selected_options?: Array<{ value: string }> };
-  };
-  const platforms = (platformsBlock?.value?.selected_options ?? []).map(
-    (o) => o.value as WorkflowPlatform,
-  );
-
-  const strategyApproval =
-    (
-      values.strategy_approval as {
-        value?: { selected_option?: { value?: string } };
-      }
-    )?.value?.selected_option?.value !== "no";
-
-  const initiative = await createInitiative({
-    name: fieldText(values, "name"),
-    objective: fieldText(values, "objective"),
-    targetAudience: fieldText(values, "audience")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-    primaryMessage: fieldText(values, "primary_message"),
-    platforms,
-    campaignStartDate: fieldText(values, "start_date")
-      ? new Date(fieldText(values, "start_date"))
-      : null,
-    campaignEndDate: fieldText(values, "end_date")
-      ? new Date(fieldText(values, "end_date"))
-      : null,
-    tones: fieldText(values, "tone")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-    callToAction: fieldText(values, "cta") || undefined,
-    requestedDeliverables: {
-      slideshowVideos: Number(fieldText(values, "slideshow_count") || "0"),
-      imagePosts: Number(fieldText(values, "image_count") || "0"),
-      carouselPosts: Number(fieldText(values, "carousel_count") || "0"),
-      textPosts: Number(fieldText(values, "text_count") || "0"),
-    },
-    sourceMaterials: fieldText(values, "source_materials")
-      ? [{ notes: fieldText(values, "source_materials") }]
-      : [],
-    specialInstructions: fieldText(values, "special_instructions")
-      ? [fieldText(values, "special_instructions")]
-      : [],
-    strategyApprovalRequired: strategyApproval,
-    createdFrom: "slack",
+  const input = slackModalValuesToCreateInput(payload.view.state.values, {
+    slackUserId: payload.user.id,
     createdByUserId: user.id,
     slackWorkspaceId: payload.team?.id,
     slackChannelId: payload.channel?.id ?? getSlackStatusChannelId(),
-    slackUserId: payload.user.id,
-    idempotencyKey: `slack-modal:${payload.user.id}:${payload.view.id ?? fieldText(values, "name")}`,
+    viewId: payload.view.id,
   });
 
+  // Same shared service as the web UI /api/initiatives route.
+  const initiative = await createInitiative(input);
+
+  const channel =
+    getSlackStatusChannelId() ?? payload.channel?.id ?? undefined;
   await postSlackMessage({
-    channel: getSlackStatusChannelId() ?? payload.channel?.id,
-    text: `Initiative created: *${initiative.name}* (\`${initiative.id}\`) — status \`${initiative.status}\``,
+    channel,
+    text: `Initiative created: *${initiative.name}*. Hermes has started generating the content.`,
   });
 
   return { initiativeId: initiative.id };
@@ -276,7 +421,7 @@ export async function postSlackMessage(input: {
     await writeAuditEvent({
       eventType: "slack.message_mock",
       source: "slack",
-      metadata: input,
+      metadata: { channel: input.channel, text: input.text },
     });
     return { ts: `mock-${Date.now()}` };
   }
@@ -293,7 +438,11 @@ export async function postSlackMessage(input: {
       thread_ts: input.threadTs,
     }),
   });
-  const json = (await res.json()) as { ok?: boolean; ts?: string; error?: string };
+  const json = (await res.json()) as {
+    ok?: boolean;
+    ts?: string;
+    error?: string;
+  };
   if (!json.ok) {
     throw new Error(`Slack post failed: ${json.error ?? res.status}`);
   }
@@ -347,12 +496,13 @@ export async function sendLifecycleSlackNotification(payload: {
       : null;
     text = `Zoho review ready for *${initiative.name}* — ${pkg?.title ?? "content"}. Zoho: ${pkg?.zohoReviewUrl ?? "n/a"} · Internal: ${base}/initiatives/${initiative.id}/content/${payload.contentBriefId}`;
   } else if (payload.kind === "approval_update") {
-    text = `Content ${payload.decision} for *${initiative.name}* (${payload.contentBriefId})`;
+    text = `Content ${payload.decision} for *${initiative.name}*`;
   } else if (payload.kind === "assets_ready") {
-    text = `Assets ready for *${initiative.name}* content ${payload.contentBriefId}`;
+    text = `Assets ready for *${initiative.name}* — preparing Zoho review.`;
   }
 
-  const channel = getSlackStatusChannelId() ?? initiative.slackChannelId ?? undefined;
+  const channel =
+    getSlackStatusChannelId() ?? initiative.slackChannelId ?? undefined;
   const result = await postSlackMessage({
     channel,
     text,

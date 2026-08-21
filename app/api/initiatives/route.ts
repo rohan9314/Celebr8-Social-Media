@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { createInitiative } from "@/lib/workflow/initiativeService";
+import {
+  createInitiative,
+  deleteInitiatives,
+} from "@/lib/workflow/initiativeService";
 import { featureFlags } from "@/lib/config/featureFlags";
 import type { WorkflowPlatform } from "@/lib/workflow/platforms";
 
@@ -46,7 +49,35 @@ export async function POST(req: NextRequest) {
       createdByUserId: body.createdByUserId,
       idempotencyKey: body.idempotencyKey,
     });
-    return NextResponse.json({ initiative }, { status: 201 });
+
+    // Start generating immediately so the UI never waits on a manual job button.
+    const { runWorkerOnce } = await import("@/lib/jobs/worker");
+    let processed = 0;
+    for (let i = 0; i < 8; i++) {
+      const did = await runWorkerOnce();
+      if (!did) break;
+      processed += 1;
+    }
+
+    return NextResponse.json({ initiative, processed }, { status: 201 });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Failed" },
+      { status: 400 },
+    );
+  }
+}
+
+/** Bulk delete: `{ "ids": ["...", "..."] }` */
+export async function DELETE(req: NextRequest) {
+  if (!featureFlags.aiContentWorkflowEnabled()) {
+    return NextResponse.json({ error: "Workflow disabled" }, { status: 503 });
+  }
+  try {
+    const body = await req.json();
+    const ids = Array.isArray(body.ids) ? (body.ids as string[]) : [];
+    const result = await deleteInitiatives(ids);
+    return NextResponse.json(result);
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed" },

@@ -77,24 +77,56 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
     }
 
     const OpenAI = (await import("openai")).default;
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-    const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-1";
-
-    const size = pickOpenAISize(input.width, input.height);
-    const prompt = input.negativePrompt
-      ? `${input.prompt}\n\nAvoid: ${input.negativePrompt}`
-      : input.prompt;
-
+    const client = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+      timeout: Number(process.env.IMAGE_GENERATION_TIMEOUT_MS ?? "120000"),
+      maxRetries: 1,
+    });
     try {
-      const result = await client.images.generate({
+      const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-1";
+      const size = pickOpenAISize(input.width, input.height);
+      const prompt = input.negativePrompt
+        ? `${input.prompt}\n\nAvoid: ${input.negativePrompt}`
+        : input.prompt;
+
+      console.info(
+        `[images] openai ${model} ${size} key=${input.idempotencyKey.slice(0, 24)}…`,
+      );
+      const started = Date.now();
+
+      // gpt-image-1 does not accept response_format; dall-e models do.
+      const request: Record<string, unknown> = {
         model,
         prompt,
         size,
-        response_format: "b64_json",
-      });
+        n: 1,
+      };
+      if (model.startsWith("dall-e")) {
+        request.response_format = "b64_json";
+      }
 
-      const b64 = result.data?.[0]?.b64_json;
-      if (!b64) {
+      const result = await client.images.generate(
+        request as unknown as Parameters<typeof client.images.generate>[0],
+      );
+      console.info(`[images] openai ok in ${Date.now() - started}ms`);
+
+      const first = result.data?.[0];
+      let raw: Buffer | null = null;
+      if (first?.b64_json) {
+        raw = Buffer.from(first.b64_json, "base64");
+      } else if (first?.url) {
+        const downloaded = await fetch(first.url);
+        if (!downloaded.ok) {
+          throw new ImageProviderError(
+            `Failed to download OpenAI image (${downloaded.status})`,
+            "transient",
+            true,
+          );
+        }
+        raw = Buffer.from(await downloaded.arrayBuffer());
+      }
+
+      if (!raw) {
         throw new ImageProviderError(
           "OpenAI returned no image data",
           "unknown",
@@ -102,7 +134,6 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
         );
       }
 
-      const raw = Buffer.from(b64, "base64");
       const resized = await sharp(raw)
         .resize(input.width, input.height, { fit: "cover" })
         .png()
@@ -121,6 +152,14 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
       if (error instanceof ImageProviderError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const lower = message.toLowerCase();
+      if (
+        lower.includes("no credits") ||
+        lower.includes("insufficient") ||
+        lower.includes("billing") ||
+        lower.includes("quota")
+      ) {
+        throw new ImageProviderError(message, "config", false);
+      }
       if (lower.includes("rate") || lower.includes("429")) {
         throw new ImageProviderError(message, "rate_limit", true);
       }
@@ -143,13 +182,51 @@ function pickOpenAISize(
 }
 
 export function getImageGenerationProvider(): ImageGenerationProvider {
-  const forced = process.env.IMAGE_GENERATION_PROVIDER;
+  const forced = (process.env.IMAGE_GENERATION_PROVIDER ?? "").toLowerCase();
   if (forced === "mock" || process.env.USE_MOCK_IMAGE_PROVIDER === "true") {
     return new MockImageProvider();
   }
-  if (forced === "openai" || process.env.OPENAI_API_KEY) {
+
+  // Default / openai: require a real image API — do not silently swap in placeholders.
+  if (forced === "openai" || forced === "" || process.env.OPENAI_API_KEY) {
     const openai = new OpenAIImageProvider();
     if (openai.isConfigured()) return openai;
+    if (forced === "openai") {
+      throw new ImageProviderError(
+        "IMAGE_GENERATION_PROVIDER=openai but OPENAI_API_KEY is not set. Add OPENAI_API_KEY to .env.local.",
+        "config",
+        false,
+      );
+    }
   }
-  return new MockImageProvider();
+
+  throw new ImageProviderError(
+    "No image generation provider configured. Set OPENAI_API_KEY (Hermes/DeepSeek write prompts; OpenAI Images renders stills for the slideshow MP4).",
+    "config",
+    false,
+  );
+}
+
+/** Non-throwing resolver for health / status UIs. */
+export function resolveImageGenerationProvider(): {
+  provider: ImageGenerationProvider | null;
+  name: string;
+  configured: boolean;
+  error?: string;
+} {
+  try {
+    const provider = getImageGenerationProvider();
+    return {
+      provider,
+      name: provider.name,
+      configured: provider.isConfigured(),
+    };
+  } catch (error) {
+    return {
+      provider: null,
+      name: "none",
+      configured: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }

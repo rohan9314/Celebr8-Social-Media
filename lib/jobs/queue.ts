@@ -26,7 +26,24 @@ export async function enqueueJob(input: {
     const existing = await prisma.job.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
     });
-    if (existing && existing.status !== "failed" && existing.status !== "cancelled") {
+    if (existing) {
+      if (existing.status === "failed" || existing.status === "cancelled") {
+        return prisma.job.update({
+          where: { id: existing.id },
+          data: {
+            status: "pending",
+            attempts: 0,
+            errorMessage: null,
+            resultJson: null,
+            startedAt: null,
+            completedAt: null,
+            progress: 0,
+            nextRunAt: new Date(Date.now() + (input.delayMs ?? 0)),
+            payloadJson: JSON.stringify(input.payload),
+            maxAttempts: input.maxAttempts ?? existing.maxAttempts,
+          },
+        });
+      }
       return existing;
     }
   }
@@ -45,6 +62,18 @@ export async function enqueueJob(input: {
 }
 
 export async function claimNextJob(): Promise<Job | null> {
+  // Recover workers that crashed mid-job (or hung past the LLM timeout window).
+  const staleMs = Number(process.env.JOB_STALE_MS ?? String(3 * 60_000));
+  const staleBefore = new Date(Date.now() - staleMs);
+  await prisma.job.updateMany({
+    where: { status: "running", startedAt: { lt: staleBefore } },
+    data: {
+      status: "pending",
+      errorMessage: "Recovered stale running job",
+      nextRunAt: new Date(),
+    },
+  });
+
   const next = await prisma.job.findFirst({
     where: {
       status: "pending",

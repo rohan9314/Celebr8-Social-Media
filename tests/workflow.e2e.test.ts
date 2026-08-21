@@ -138,6 +138,7 @@ describe("End-to-end initiative workflow", () => {
             slideshow: { include: { slides: true } },
             versions: true,
             reviewPackages: true,
+            mediaAssets: true,
           },
         },
         auditEvents: true,
@@ -150,9 +151,13 @@ describe("End-to-end initiative workflow", () => {
       (b) => b.contentType === "slideshow_video",
     );
     expect(brief).toBeTruthy();
+    expect(brief!.requiredMedium).toBe("slideshow_video");
     expect(brief!.slideshow?.slides.length).toBeGreaterThanOrEqual(3);
     expect(brief!.versions.length).toBeGreaterThanOrEqual(1);
     expect(brief!.reviewPackages.length).toBeGreaterThanOrEqual(1);
+    expect(
+      brief!.mediaAssets.some((a) => a.type === "slideshow_video"),
+    ).toBe(true);
 
     const v1 = brief!.versions[0];
     await expect(
@@ -222,5 +227,101 @@ describe("End-to-end initiative workflow", () => {
       where: { initiativeId: initiative.id },
     });
     expect(audits).toBeGreaterThan(5);
+  }, 180_000);
+
+  it("keeps still_image as still image (no MP4) and submits to Zoho review", async () => {
+    const initiative = await createInitiative({
+      name: `E2E still ${Date.now()}`,
+      objective: "Encourage memory preservation",
+      targetAudience: ["Adults 30-55"],
+      primaryMessage: "Preserving stories is a meaningful gift.",
+      platforms: ["instagram"],
+      tones: ["warm"],
+      callToAction: "Start at Celebr8.life",
+      requestedDeliverables: {
+        slideshowVideos: 0,
+        imagePosts: 1,
+        carouselPosts: 0,
+        textPosts: 0,
+      },
+      strategyApprovalRequired: false,
+      createdFrom: "api",
+      idempotencyKey: `e2e-still:${Date.now()}`,
+    });
+
+    await runWorkerLoop({ maxJobs: 40, idleMs: 20 });
+
+    const brief = await prisma.contentBrief.findFirstOrThrow({
+      where: { initiativeId: initiative.id, contentType: "single_image" },
+      include: {
+        versions: true,
+        reviewPackages: true,
+        mediaAssets: true,
+        mediaRenders: true,
+      },
+    });
+
+    expect(brief.requiredMedium).toBe("still_image");
+    expect(brief.mediaAssets.some((a) => a.type === "slideshow_video")).toBe(
+      false,
+    );
+    expect(brief.mediaRenders.length).toBe(0);
+    expect(brief.versions.length).toBeGreaterThanOrEqual(1);
+    expect(brief.reviewPackages.length).toBeGreaterThanOrEqual(1);
+    expect(brief.status).toMatch(/awaiting_review|in_review|ready_for_zoho/);
+
+    const version = brief.versions[0];
+    await expect(
+      assertContentVersionPublishable({
+        contentBriefId: brief.id,
+        contentVersionId: version.id,
+        platform: brief.platform,
+      }),
+    ).rejects.toThrow(/approval/i);
+  }, 180_000);
+
+  it("keeps carousel as ordered images without MP4", async () => {
+    const initiative = await createInitiative({
+      name: `E2E carousel ${Date.now()}`,
+      objective: "Encourage memory preservation",
+      targetAudience: ["Adults 30-55"],
+      primaryMessage: "Preserving stories is a meaningful gift.",
+      platforms: ["instagram"],
+      tones: ["warm"],
+      callToAction: "Start at Celebr8.life",
+      requestedDeliverables: {
+        slideshowVideos: 0,
+        imagePosts: 0,
+        carouselPosts: 1,
+        textPosts: 0,
+      },
+      strategyApprovalRequired: false,
+      createdFrom: "api",
+      idempotencyKey: `e2e-carousel:${Date.now()}`,
+    });
+
+    await runWorkerLoop({ maxJobs: 50, idleMs: 20 });
+
+    const brief = await prisma.contentBrief.findFirstOrThrow({
+      where: { initiativeId: initiative.id, contentType: "carousel" },
+      include: {
+        versions: true,
+        mediaAssets: true,
+        mediaRenders: true,
+        reviewPackages: true,
+      },
+    });
+
+    expect(brief.requiredMedium).toBe("carousel");
+    expect(brief.convertCarouselToVideo).toBe(false);
+    expect(brief.mediaAssets.some((a) => a.type === "slideshow_video")).toBe(
+      false,
+    );
+    expect(brief.mediaRenders.length).toBe(0);
+    const meta = JSON.parse(brief.versions[0].platformMetadataJson) as {
+      carouselAssetIds?: string[];
+    };
+    expect(meta.carouselAssetIds?.length).toBeGreaterThanOrEqual(2);
+    expect(brief.reviewPackages.length).toBeGreaterThanOrEqual(1);
   }, 180_000);
 });

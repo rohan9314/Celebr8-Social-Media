@@ -27,6 +27,8 @@ export class NousPortalAdapter implements LLMProvider {
       apiKey,
       baseURL:
         process.env.NOUS_API_URL ?? "https://inference-api.nousresearch.com/v1",
+      timeout: Number(process.env.LLM_COMPLETION_TIMEOUT_MS ?? "90000"),
+      maxRetries: 1,
     });
   }
 

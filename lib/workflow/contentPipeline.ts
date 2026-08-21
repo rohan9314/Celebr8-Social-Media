@@ -1,4 +1,3 @@
-import path from "path";
 import { prisma } from "@/lib/db";
 import { writeAuditEvent } from "@/lib/audit/auditLog";
 import {
@@ -13,14 +12,19 @@ import { transitionInitiative } from "@/lib/workflow/initiativeService";
 import { enqueueJob } from "@/lib/jobs/queue";
 import { getImageGenerationProvider } from "@/lib/media/imageProviders";
 import { composeSlide } from "@/lib/media/composeSlide";
-import { renderSlideshow } from "@/lib/media/renderSlideshow";
 import {
   buildLocalMediaUrl,
-  mediaAbsolutePath,
   saveMediaBuffer,
 } from "@/lib/media/storage";
 import { featureFlags } from "@/lib/config/featureFlags";
 import { validateBrandSafety } from "@/lib/workflow/brandSafety";
+import { PLATFORM_DEFAULTS } from "@/lib/workflow/platforms";
+import { prepareContentMedia } from "@/lib/media/prepareContentMedia";
+import {
+  contentTypeFromRequiredMedium,
+  parseRequiredMedium,
+  shouldRenderSlideshow,
+} from "@/lib/media/requiredMedium";
 
 export async function runGenerateCampaignStrategy(
   initiativeId: string,
@@ -201,12 +205,33 @@ async function persistBrief(
   strategyId: string,
   brief: HermesContentBrief,
 ) {
+  const requiredMediumHint = parseRequiredMedium(
+    "requiredMedium" in brief ? brief.requiredMedium : undefined,
+    brief.contentType,
+  );
+  // Prefer explicit contentType; requiredMedium tracks the publishable medium.
+  const contentType =
+    brief.contentType === "single_image" ||
+    brief.contentType === "carousel" ||
+    brief.contentType === "text_post" ||
+    brief.contentType === "slideshow_video"
+      ? brief.contentType
+      : contentTypeFromRequiredMedium(requiredMediumHint);
+  const convertCarouselToVideo = Boolean(
+    "convertCarouselToVideo" in brief && brief.convertCarouselToVideo,
+  );
+
   const created = await prisma.contentBrief.create({
     data: {
       initiativeId,
       campaignStrategyId: strategyId,
       campaignPillarId: brief.campaignPillarId,
-      contentType: brief.contentType,
+      contentType,
+      requiredMedium: parseRequiredMedium(
+        "requiredMedium" in brief ? brief.requiredMedium : undefined,
+        contentType,
+      ),
+      convertCarouselToVideo,
       platform: brief.platform,
       title: brief.title,
       objective: brief.objective,
@@ -255,6 +280,69 @@ async function persistBrief(
           characterReferenceIdsJson: JSON.stringify(
             slide.characterReferenceIds ?? [],
           ),
+          promptHash: hashPrompt(slide.imagePrompt),
+          generationStatus: "pending",
+        },
+      });
+    }
+  } else if (
+    brief.contentType === "single_image" ||
+    brief.contentType === "carousel"
+  ) {
+    // Persist as a 1–N slide slideshow so the media pipeline can generate
+    // real images. Still/carousel stay images unless convertCarouselToVideo.
+    const platformDefaults =
+      PLATFORM_DEFAULTS[
+        brief.platform as keyof typeof PLATFORM_DEFAULTS
+      ] ?? PLATFORM_DEFAULTS.instagram;
+
+    const slideSpecs =
+      brief.contentType === "carousel" && brief.carouselSlides?.length
+        ? brief.carouselSlides.map((s, idx) => ({
+            slideNumber: idx + 1,
+            purpose: `Carousel ${idx + 1}`,
+            imagePrompt: s.imagePrompt,
+            overlayText: s.overlayText,
+          }))
+        : [
+            {
+              slideNumber: 1,
+              purpose: "Hero image",
+              imagePrompt: brief.imagePrompt,
+              overlayText: brief.overlayText,
+            },
+          ];
+
+    const slideshow = await prisma.slideshowSpecification.create({
+      data: {
+        contentBriefId: created.id,
+        aspectRatio: platformDefaults.slideshowAspectRatio,
+        width: platformDefaults.width,
+        height: platformDefaults.height,
+        durationSeconds: slideSpecs.length * 4,
+        visualStyleJson: JSON.stringify({
+          style: "lifestyle photography",
+          consistencyPrompt: brief.imagePrompt,
+        }),
+        characterReferencesJson: "[]",
+        voiceoverJson: "{}",
+        musicJson: "{}",
+      },
+    });
+
+    for (const slide of slideSpecs) {
+      await prisma.slide.create({
+        data: {
+          slideshowSpecificationId: slideshow.id,
+          slideNumber: slide.slideNumber,
+          purpose: slide.purpose,
+          imagePrompt: slide.imagePrompt,
+          negativePrompt: brief.negativePrompt,
+          overlayText: slide.overlayText,
+          durationSeconds: 4,
+          motionEffect: "slow_zoom_in",
+          transitionEffect: "crossfade",
+          characterReferenceIdsJson: "[]",
           promptHash: hashPrompt(slide.imagePrompt),
           generationStatus: "pending",
         },
@@ -497,108 +585,25 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
     });
   }
 
-  if (!featureFlags.slideshowRenderingEnabled()) {
-    throw new Error("SLIDESHOW_RENDERING_ENABLED is false");
+  // Route by required medium — still/carousel skip FFmpeg; only slideshow renders MP4.
+  const medium = parseRequiredMedium(brief.requiredMedium, brief.contentType);
+  const needsVideo = shouldRenderSlideshow({
+    requiredMedium: medium,
+    convertCarouselToVideo: brief.convertCarouselToVideo,
+  });
+
+  if (needsVideo) {
+    await transitionContent(contentBriefId, "rendering");
   }
 
-  await transitionContent(contentBriefId, "rendering");
+  const prepared = await prepareContentMedia(contentBriefId);
 
-  const readySlides = await prisma.slide.findMany({
-    where: { slideshowSpecificationId: brief.slideshow.id },
-    orderBy: { slideNumber: "asc" },
-  });
-
-  const renderInputs = [];
-  for (const slide of readySlides) {
-    const asset = await prisma.mediaAsset.findUniqueOrThrow({
-      where: { id: slide.currentMediaAssetId! },
-    });
-    renderInputs.push({
-      imagePath: mediaAbsolutePath(asset.storageKey),
-      durationSeconds: slide.durationSeconds,
-      motionEffect: slide.motionEffect,
-      transitionEffect: slide.transitionEffect,
-      width: brief.slideshow.width,
-      height: brief.slideshow.height,
-    });
-  }
-
-  const outDir = path.join(
-    process.cwd(),
-    "data",
-    "media",
-    brief.initiativeId,
-    contentBriefId,
-  );
-  const outputPath = path.join(outDir, "slideshow.mp4");
-  const thumbnailPath = path.join(outDir, "thumbnail.jpg");
-
-  const renderResult = await renderSlideshow({
-    slides: renderInputs,
-    width: brief.slideshow.width,
-    height: brief.slideshow.height,
-    outputPath,
-    thumbnailPath,
-  });
-
-  const fs = await import("fs/promises");
-  const videoBuf = await fs.readFile(outputPath);
-  const thumbBuf = await fs.readFile(thumbnailPath);
-
-  const videoSaved = await saveMediaBuffer({
-    initiativeId: brief.initiativeId,
-    contentBriefId,
-    filename: "slideshow.mp4",
-    buffer: videoBuf,
-    mimeType: "video/mp4",
-  });
-  const thumbSaved = await saveMediaBuffer({
-    initiativeId: brief.initiativeId,
-    contentBriefId,
-    filename: "thumbnail.jpg",
-    buffer: thumbBuf,
-    mimeType: "image/jpeg",
-  });
-
-  const videoAsset = await prisma.mediaAsset.create({
-    data: {
-      initiativeId: brief.initiativeId,
-      contentBriefId,
-      type: "slideshow_video",
-      storageKey: videoSaved.storageKey,
-      publicUrl: buildLocalMediaUrl(videoSaved.storageKey),
-      mimeType: "video/mp4",
-      width: renderResult.width,
-      height: renderResult.height,
-      durationSeconds: renderResult.durationSeconds,
-      fileSizeBytes: videoSaved.fileSizeBytes,
-      checksum: videoSaved.checksum,
-      status: "ready",
-      metadataJson: JSON.stringify({ log: renderResult.log, usedFixture: renderResult.usedFixture }),
-    },
-  });
-
-  const thumbAsset = await prisma.mediaAsset.create({
-    data: {
-      initiativeId: brief.initiativeId,
-      contentBriefId,
-      type: "thumbnail",
-      storageKey: thumbSaved.storageKey,
-      publicUrl: buildLocalMediaUrl(thumbSaved.storageKey),
-      mimeType: "image/jpeg",
-      fileSizeBytes: thumbSaved.fileSizeBytes,
-      checksum: thumbSaved.checksum,
-      status: "ready",
-    },
-  });
-
-  await createInitialVersion(
-    contentBriefId,
-    brief.caption,
-    JSON.parse(brief.hashtagsJson),
-    videoAsset.id,
-    thumbAsset.id,
-  );
+  const readySlides = brief.slideshow
+    ? await prisma.slide.findMany({
+        where: { slideshowSpecificationId: brief.slideshow.id },
+        orderBy: { slideNumber: "asc" },
+      })
+    : [];
 
   const safety = validateBrandSafety({
     caption: brief.caption,
@@ -613,7 +618,9 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
         errorMessage: safety.blocking.join("; "),
       },
     });
-    throw new Error(`Brand safety blocked Zoho submission: ${safety.blocking.join("; ")}`);
+    throw new Error(
+      `Brand safety blocked Zoho submission: ${safety.blocking.join("; ")}`,
+    );
   }
 
   await transitionContent(contentBriefId, "ready_for_zoho");
@@ -627,7 +634,12 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
   await enqueueJob({
     type: "SEND_SLACK_NOTIFICATION",
     initiativeId: brief.initiativeId,
-    payload: { kind: "assets_ready", initiativeId: brief.initiativeId, contentBriefId },
+    payload: {
+      kind: "assets_ready",
+      initiativeId: brief.initiativeId,
+      contentBriefId,
+      requiredMedium: prepared.requiredMedium,
+    },
     idempotencyKey: `slack:assets:${contentBriefId}`,
   });
 }

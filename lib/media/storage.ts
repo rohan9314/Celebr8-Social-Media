@@ -41,6 +41,19 @@ export async function readMediaBuffer(storageKey: string): Promise<Buffer> {
   return fs.readFile(mediaAbsolutePath(storageKey));
 }
 
+/** Remove all on-disk media for an initiative (best-effort). */
+export async function deleteInitiativeMedia(initiativeId: string): Promise<void> {
+  if (!initiativeId || initiativeId.includes("..") || initiativeId.includes("/")) {
+    throw new Error("Invalid initiative id for media cleanup");
+  }
+  const root = path.resolve(MEDIA_ROOT);
+  const dir = path.resolve(MEDIA_ROOT, initiativeId);
+  if (dir !== root && !dir.startsWith(root + path.sep)) {
+    throw new Error("Invalid initiative media path");
+  }
+  await fs.rm(dir, { recursive: true, force: true });
+}
+
 /** Short-lived local media path (dev). Production should use cloud signed URLs. */
 export function buildLocalMediaUrl(storageKey: string): string {
   const parts = storageKey.split(/[/\\]/).map(encodeURIComponent);

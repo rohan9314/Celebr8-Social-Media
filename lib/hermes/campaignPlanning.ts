@@ -119,15 +119,23 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
   const deliverables = JSON.parse(initiative.requestedDeliverablesJson) as {
     slideshowVideos?: number;
     imagePosts?: number;
+    carouselPosts?: number;
     textPosts?: number;
   };
   const briefs: HermesContentBrief[] = [];
-  const slideshowCount = Math.max(1, deliverables.slideshowVideos ?? 1);
-  const platform = (platforms[0] ??
-    "instagram") as HermesSlideshowBrief["platform"];
-  const defaults = PLATFORM_DEFAULTS[platform] ?? PLATFORM_DEFAULTS.instagram;
+  const slideshowCount =
+    deliverables.slideshowVideos === undefined
+      ? 1
+      : Math.max(0, deliverables.slideshowVideos);
+  const strategyVisual = buildMockStrategy(initiative).visualDirection;
+  const audience = (
+    JSON.parse(initiative.targetAudienceJson) as string[]
+  ).join(", ");
 
   for (let i = 0; i < slideshowCount; i++) {
+    const platform = (platforms[i % Math.max(platforms.length, 1)] ??
+      "instagram") as HermesSlideshowBrief["platform"];
+    const defaults = PLATFORM_DEFAULTS[platform] ?? PLATFORM_DEFAULTS.instagram;
     const slides = Array.from({ length: defaults.minSlides }, (_, idx) => ({
       slideNumber: idx + 1,
       purpose:
@@ -136,13 +144,13 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
           : idx === defaults.minSlides - 1
             ? "CTA"
             : "Story beat",
-      imagePrompt: `${buildMockStrategy(initiative).visualDirection.consistencyPrompt}. Slide ${idx + 1}: intimate multigenerational moment, vertical composition, leave negative space near top for overlay, no text or logos.`,
+      imagePrompt: `${strategyVisual.consistencyPrompt}. Slide ${idx + 1}: intimate multigenerational moment for ${platform}, leave negative space near top for overlay, no text or logos.`,
       negativePrompt: "text, watermark, logo, UI, distorted hands",
       overlayText:
         idx === 0
           ? "Their stories deserve a home."
           : idx === defaults.minSlides - 1
-            ? "Start preserving at Celebr8.life"
+            ? initiative.callToAction ?? "Start preserving at Celebr8.life"
             : "Listen. Capture. Celebrate.",
       durationSeconds: 4,
       motionEffect: "slow_zoom_in" as const,
@@ -152,12 +160,11 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
 
     briefs.push({
       contentType: "slideshow_video",
+      requiredMedium: "slideshow_video",
       platform,
-      title: `${initiative.name} — Slideshow ${i + 1}`,
+      title: `${initiative.name} — ${platform} slideshow ${i + 1}`,
       objective: initiative.objective,
-      targetAudience: (
-        JSON.parse(initiative.targetAudienceJson) as string[]
-      ).join(", "),
+      targetAudience: audience,
       coreMessage: initiative.primaryMessage,
       callToAction: initiative.callToAction ?? "Explore Celebr8.life",
       caption: `${initiative.primaryMessage}\n\nStart preserving the stories that matter.`,
@@ -167,7 +174,7 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
       width: defaults.width,
       height: defaults.height,
       durationSeconds: defaults.defaultDurationSeconds,
-      visualStyle: buildMockStrategy(initiative).visualDirection,
+      visualStyle: strategyVisual,
       characterReferences: [
         {
           id: "char-daughter",
@@ -186,21 +193,62 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
 
   const imageCount = deliverables.imagePosts ?? 0;
   for (let i = 0; i < imageCount; i++) {
+    const platform = (platforms[(slideshowCount + i) % Math.max(platforms.length, 1)] ??
+      platforms[0] ??
+      "instagram") as HermesSlideshowBrief["platform"];
     briefs.push({
       contentType: "single_image",
-      platform: (platforms[1] ?? platform) as HermesSlideshowBrief["platform"],
-      title: `${initiative.name} — Image ${i + 1}`,
+      requiredMedium: "still_image",
+      convertCarouselToVideo: false,
+      platform,
+      title: `${initiative.name} — ${platform} image ${i + 1}`,
       objective: initiative.objective,
-      targetAudience: (
-        JSON.parse(initiative.targetAudienceJson) as string[]
-      ).join(", "),
+      targetAudience: audience,
       coreMessage: initiative.primaryMessage,
       callToAction: initiative.callToAction ?? "Explore Celebr8.life",
       caption: initiative.primaryMessage,
       hashtags: ["#Celebr8Life"],
-      imagePrompt:
-        "Warm lifestyle photo of family sharing stories, soft daylight, no text or logos",
+      imagePrompt: `${strategyVisual.consistencyPrompt}. Warm lifestyle photo of family sharing stories, soft daylight, no text or logos`,
+      negativePrompt: "text, watermark, logo, UI",
       overlayText: "Preserve what matters",
+    });
+  }
+
+  const carouselCount = deliverables.carouselPosts ?? 0;
+  for (let i = 0; i < carouselCount; i++) {
+    const platform = (platforms[
+      (slideshowCount + imageCount + i) % Math.max(platforms.length, 1)
+    ] ??
+      platforms[0] ??
+      "instagram") as HermesSlideshowBrief["platform"];
+    briefs.push({
+      contentType: "carousel",
+      requiredMedium: "carousel",
+      convertCarouselToVideo: false,
+      platform,
+      title: `${initiative.name} — ${platform} carousel ${i + 1}`,
+      objective: initiative.objective,
+      targetAudience: audience,
+      coreMessage: initiative.primaryMessage,
+      callToAction: initiative.callToAction ?? "Explore Celebr8.life",
+      caption: initiative.primaryMessage,
+      hashtags: ["#Celebr8Life"],
+      imagePrompt: `${strategyVisual.consistencyPrompt}. Carousel frame 1, soft daylight, no text`,
+      overlayText: "Story one",
+      carouselSlides: [
+        {
+          imagePrompt: `${strategyVisual.consistencyPrompt}. Carousel frame 1, no text`,
+          overlayText: "Listen together",
+        },
+        {
+          imagePrompt: `${strategyVisual.consistencyPrompt}. Carousel frame 2, no text`,
+          overlayText: "Capture the moment",
+        },
+        {
+          imagePrompt: `${strategyVisual.consistencyPrompt}. Carousel frame 3, no text`,
+          overlayText: "Celebrate at Celebr8.life",
+        },
+      ],
     });
   }
 
@@ -208,6 +256,7 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
   for (let i = 0; i < textCount; i++) {
     briefs.push({
       contentType: "text_post",
+      requiredMedium: "text_only",
       platform: "linkedin",
       title: `${initiative.name} — LinkedIn ${i + 1}`,
       objective: initiative.objective,
@@ -222,6 +271,30 @@ export function buildMockBriefs(initiative: Initiative): HermesContentBrief[] {
   return briefs;
 }
 
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `${label} timed out after ${Math.round(timeoutMs / 1000)}s`,
+            ),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function completeJson(system: string, user: string): Promise<string> {
   const provider = getHermesWorkflowCompletionProvider();
   if (!provider) {
@@ -229,15 +302,27 @@ async function completeJson(system: string, user: string): Promise<string> {
       "No completion provider configured. Set NOUS_API_KEY or USE_MOCK_HERMES=true.",
     );
   }
-  const result = await provider.complete({
-    messages: [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    temperature: 0.6,
-    maxTokens: 12000,
-    jsonMode: true,
-  });
+  const timeoutMs = Number(process.env.LLM_COMPLETION_TIMEOUT_MS ?? "90000");
+  console.info(
+    `[hermes] completion via ${provider.name} (timeout ${timeoutMs}ms)…`,
+  );
+  const started = Date.now();
+  const result = await withTimeout(
+    provider.complete({
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      temperature: 0.6,
+      maxTokens: 12000,
+      jsonMode: true,
+    }),
+    timeoutMs,
+    `LLM completion (${provider.name})`,
+  );
+  console.info(
+    `[hermes] completion ok via ${provider.name} in ${Date.now() - started}ms`,
+  );
   return result.content;
 }
 
@@ -260,15 +345,35 @@ ${buildBrandContextBlock()}
 ${initiativeContext(initiative)}
 
 Return JSON matching the campaign strategy schema with centralIdea, campaignNarrative,
-contentPillars, visualDirection, platformStrategy, sequencing, risks, prohibitedClaims,
-requiredDisclaimers, brandGuidance, suggestedInventory.
+contentPillars (array of {id,name,description,objective}), visualDirection
+({style,lighting,colorMood,consistencyPrompt}), platformStrategy, sequencing, risks,
+prohibitedClaims, requiredDisclaimers, brandGuidance, suggestedInventory.
 `.trim();
 
-  const raw = await completeJson(SLIDESHOW_SYSTEM, user);
-  assertNoForbiddenVideoProposals(raw);
-  const parsed = extractJsonValue(raw);
-  const strategy = hermesCampaignStrategySchema.parse(parsed);
-  return { strategy, raw, model: process.env.NOUS_MODEL ?? "nous-portal" };
+  try {
+    const raw = await completeJson(SLIDESHOW_SYSTEM, user);
+    assertNoForbiddenVideoProposals(raw);
+    const parsed = extractJsonValue(raw);
+    const strategy = hermesCampaignStrategySchema.parse(parsed);
+    return { strategy, raw, model: process.env.NOUS_MODEL ?? "nous-portal" };
+  } catch (error) {
+    // Keep the product moving: fall back to a solid local strategy so images
+    // and video still generate when the LLM returns incomplete JSON.
+    console.warn(
+      "[hermes] strategy generation failed; using fallback strategy:",
+      error instanceof Error ? error.message : error,
+    );
+    const strategy = buildMockStrategy(initiative);
+    return {
+      strategy,
+      raw: JSON.stringify({
+        fallback: true,
+        reason: error instanceof Error ? error.message : String(error),
+        strategy,
+      }),
+      model: "fallback-after-llm-error",
+    };
+  }
 }
 
 export async function generateContentBriefs(
@@ -294,26 +399,42 @@ Every video MUST be contentType "slideshow_video" with ordered still-image slide
 Return JSON: { "briefs": [ ... ] }
 `.trim();
 
-  const raw = await completeJson(SLIDESHOW_SYSTEM, user);
-  assertNoForbiddenVideoProposals(raw);
-  const parsed = extractJsonValue(raw);
-  const validated = hermesContentBriefsResponseSchema.parse(parsed);
+  try {
+    const raw = await completeJson(SLIDESHOW_SYSTEM, user);
+    assertNoForbiddenVideoProposals(raw);
+    const parsed = extractJsonValue(raw);
+    const validated = hermesContentBriefsResponseSchema.parse(parsed);
 
-  for (const brief of validated.briefs) {
-    if (brief.contentType === "slideshow_video") {
-      for (const slide of brief.slides) {
-        assertOverlayTextNotInImagePrompt(slide.imagePrompt);
+    for (const brief of validated.briefs) {
+      if (brief.contentType === "slideshow_video") {
+        for (const slide of brief.slides) {
+          assertOverlayTextNotInImagePrompt(slide.imagePrompt);
+        }
+      }
+      if (
+        brief.contentType === "single_image" ||
+        brief.contentType === "carousel"
+      ) {
+        assertOverlayTextNotInImagePrompt(brief.imagePrompt);
       }
     }
-    if (
-      brief.contentType === "single_image" ||
-      brief.contentType === "carousel"
-    ) {
-      assertOverlayTextNotInImagePrompt(brief.imagePrompt);
-    }
-  }
 
-  return { briefs: validated.briefs, raw };
+    return { briefs: validated.briefs, raw };
+  } catch (error) {
+    console.warn(
+      "[hermes] brief generation failed; using fallback briefs:",
+      error instanceof Error ? error.message : error,
+    );
+    const briefs = buildMockBriefs(initiative);
+    return {
+      briefs,
+      raw: JSON.stringify({
+        fallback: true,
+        reason: error instanceof Error ? error.message : String(error),
+        briefs,
+      }),
+    };
+  }
 }
 
 export function hashPrompt(prompt: string): string {

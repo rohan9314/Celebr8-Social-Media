@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getInitiativeDetail, transitionInitiative } from "@/lib/workflow/initiativeService";
+import {
+  deleteInitiative,
+  getInitiativeDetail,
+  transitionInitiative,
+} from "@/lib/workflow/initiativeService";
 import type { InitiativeStatus } from "@/lib/generated/prisma";
 
 export async function GET(
@@ -36,5 +40,20 @@ export async function PATCH(
       { error: error instanceof Error ? error.message : "Failed" },
       { status: 400 },
     );
+  }
+}
+
+export async function DELETE(
+  _req: NextRequest,
+  ctx: { params: Promise<{ initiativeId: string }> },
+) {
+  const { initiativeId } = await ctx.params;
+  try {
+    await deleteInitiative(initiativeId);
+    return NextResponse.json({ ok: true, id: initiativeId });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed";
+    const status = message === "Initiative not found" ? 404 : 400;
+    return NextResponse.json({ error: message }, { status });
   }
 }

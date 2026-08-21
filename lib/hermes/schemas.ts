@@ -23,6 +23,7 @@ export const hermesSlideSchema = z.object({
 
 export const hermesSlideshowBriefSchema = z.object({
   contentType: z.literal("slideshow_video"),
+  requiredMedium: z.literal("slideshow_video").optional(),
   platform: z.enum(WORKFLOW_PLATFORMS),
   title: z.string().min(1),
   objective: z.string().min(1),
@@ -57,6 +58,8 @@ export const hermesSlideshowBriefSchema = z.object({
 
 export const hermesImageBriefSchema = z.object({
   contentType: z.enum(["single_image", "carousel"]),
+  requiredMedium: z.enum(["still_image", "carousel"]).optional(),
+  convertCarouselToVideo: z.boolean().optional(),
   platform: z.enum(WORKFLOW_PLATFORMS),
   title: z.string().min(1),
   objective: z.string().min(1),
@@ -81,6 +84,7 @@ export const hermesImageBriefSchema = z.object({
 
 export const hermesTextBriefSchema = z.object({
   contentType: z.literal("text_post"),
+  requiredMedium: z.literal("text_only").optional(),
   platform: z.enum(WORKFLOW_PLATFORMS),
   title: z.string().min(1),
   objective: z.string().min(1),
@@ -104,28 +108,68 @@ export const hermesCampaignStrategySchema = z.object({
   contentPillars: z
     .array(
       z.object({
-        id: z.string(),
-        name: z.string(),
-        description: z.string(),
-        objective: z.string(),
+        id: z.string().optional(),
+        name: z.string().optional(),
+        title: z.string().optional(),
+        description: z.string().optional(),
+        objective: z.string().optional(),
       }),
     )
-    .min(1),
-  visualDirection: z.object({
-    style: z.string(),
-    lighting: z.string().optional(),
-    colorMood: z.string().optional(),
-    recurringSubjects: z.array(z.string()).optional(),
-    consistencyPrompt: z.string(),
-  }),
-  platformStrategy: z.array(
-    z.object({
-      platform: z.enum(WORKFLOW_PLATFORMS),
-      objective: z.string(),
-      recommendedFormats: z.array(z.string()),
-      postingGuidance: z.string().optional(),
-    }),
-  ),
+    .min(1)
+    .transform((pillars) =>
+      pillars.map((p, idx) => ({
+        id: p.id?.trim() || `pillar-${idx + 1}`,
+        name: (p.name ?? p.title ?? "Content pillar").trim() || "Content pillar",
+        description:
+          (p.description ?? p.objective ?? "Support the campaign message.").trim() ||
+          "Support the campaign message.",
+        objective:
+          (p.objective ?? p.description ?? "Drive engagement and signups.").trim() ||
+          "Drive engagement and signups.",
+      })),
+    ),
+  visualDirection: z
+    .object({
+      style: z.string().optional(),
+      lighting: z.string().optional(),
+      colorMood: z.string().optional(),
+      recurringSubjects: z.array(z.string()).optional(),
+      consistencyPrompt: z.string().optional(),
+    })
+    .transform((v) => ({
+      style: v.style?.trim() || "Realistic lifestyle photography",
+      lighting: v.lighting,
+      colorMood: v.colorMood,
+      recurringSubjects: v.recurringSubjects,
+      consistencyPrompt:
+        v.consistencyPrompt?.trim() ||
+        "Warm natural light, consistent characters and setting, no logos or readable text",
+    })),
+  platformStrategy: z
+    .array(
+      z.object({
+        platform: z.string(),
+        objective: z.string().optional(),
+        recommendedFormats: z.array(z.string()).optional(),
+        postingGuidance: z.string().optional(),
+      }),
+    )
+    .optional()
+    .default([])
+    .transform((rows) =>
+      rows
+        .filter((row) =>
+          (WORKFLOW_PLATFORMS as readonly string[]).includes(row.platform),
+        )
+        .map((row) => ({
+          platform: row.platform as (typeof WORKFLOW_PLATFORMS)[number],
+          objective: row.objective?.trim() || "Support campaign goals",
+          recommendedFormats: row.recommendedFormats?.length
+            ? row.recommendedFormats
+            : ["slideshow_video", "single_image"],
+          postingGuidance: row.postingGuidance,
+        })),
+    ),
   sequencing: z.array(z.string()).optional(),
   risks: z.array(z.string()).optional(),
   prohibitedClaims: z.array(z.string()).optional(),

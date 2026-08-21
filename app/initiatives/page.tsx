@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import CreateInitiativeForm from "@/components/CreateInitiativeForm";
 
 interface InitiativeRow {
   id: string;
@@ -16,9 +18,12 @@ interface InitiativeRow {
 }
 
 export default function InitiativesPage() {
+  const router = useRouter();
   const [initiatives, setInitiatives] = useState<InitiativeRow[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
 
   async function load() {
     const res = await fetch("/api/initiatives");
@@ -28,47 +33,78 @@ export default function InitiativesPage() {
       return;
     }
     setInitiatives(data.initiatives);
+    setSelected(new Set());
   }
 
   useEffect(() => {
     void load();
   }, []);
 
-  async function createSample() {
-    setCreating(true);
+  function toggleSelected(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelected((prev) => {
+      if (prev.size === initiatives.length) return new Set();
+      return new Set(initiatives.map((item) => item.id));
+    });
+  }
+
+  async function deleteSelected() {
+    if (!selected.size) return;
+    const count = selected.size;
+    if (
+      !window.confirm(
+        `Delete ${count} initiative${count === 1 ? "" : "s"}? This removes content, media, and jobs permanently.`,
+      )
+    ) {
+      return;
+    }
+
+    setDeleting(true);
     setError(null);
     try {
       const res = await fetch("/api/initiatives", {
-        method: "POST",
+        method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: "Mother's Day Memory Campaign",
-          objective:
-            "Encourage families to create digital celebrations for mothers and grandmothers.",
-          targetAudience: ["Adults ages 30–55 with aging parents"],
-          primaryMessage:
-            "Preserving someone's stories is one of the most meaningful gifts one can give.",
-          platforms: ["instagram", "facebook", "linkedin"],
-          tones: ["Warm", "emotional", "hopeful"],
-          callToAction: "Start preserving at Celebr8.life",
-          requestedDeliverables: {
-            slideshowVideos: 3,
-            imagePosts: 4,
-            carouselPosts: 0,
-            textPosts: 2,
-          },
-          strategyApprovalRequired: false,
-          createdFrom: "web",
-          idempotencyKey: `web-sample-${Date.now()}`,
-        }),
+        body: JSON.stringify({ ids: [...selected] }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Create failed");
+      if (!res.ok) throw new Error(data.error ?? "Delete failed");
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Create failed");
+      setError(e instanceof Error ? e.message : "Delete failed");
     } finally {
-      setCreating(false);
+      setDeleting(false);
+    }
+  }
+
+  async function deleteOne(id: string, name: string) {
+    if (
+      !window.confirm(
+        `Delete “${name}”? This removes its content and generated media permanently.`,
+      )
+    ) {
+      return;
+    }
+
+    setDeleting(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/initiatives/${id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Delete failed");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Delete failed");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -81,10 +117,11 @@ export default function InitiativesPage() {
           </p>
           <h1 className="text-3xl font-bold text-celebr8-dark">Initiatives</h1>
           <p className="mt-1 text-sm text-celebr8-muted">
-            AI social-content workflow — strategy, slideshows, Zoho review, human approval.
+            Choose a campaign type, then generate strategy, captions, slide
+            images, and slideshow video.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Link
             href="/social-generator"
             className="rounded-md border border-celebr8-primary/20 px-3 py-2 text-sm"
@@ -93,11 +130,13 @@ export default function InitiativesPage() {
           </Link>
           <button
             type="button"
-            onClick={() => void createSample()}
-            disabled={creating}
-            className="rounded-md bg-celebr8-primary px-3 py-2 text-sm text-white disabled:opacity-60"
+            onClick={() => {
+              setError(null);
+              setShowCreate(true);
+            }}
+            className="rounded-md bg-celebr8-primary px-3 py-2 text-sm text-white"
           >
-            {creating ? "Creating…" : "Create sample initiative"}
+            New initiative
           </button>
         </div>
       </div>
@@ -108,40 +147,105 @@ export default function InitiativesPage() {
         </p>
       )}
 
-      <div className="space-y-3">
-        {initiatives.map((item) => (
-          <Link
-            key={item.id}
-            href={`/initiatives/${item.id}`}
-            className="block rounded-lg border border-celebr8-primary/15 bg-celebr8-surface p-4 hover:border-celebr8-primary/40"
+      {initiatives.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-sm text-celebr8-muted">
+            <input
+              type="checkbox"
+              checked={
+                selected.size > 0 && selected.size === initiatives.length
+              }
+              onChange={toggleSelectAll}
+              className="h-4 w-4 accent-celebr8-primary"
+            />
+            Select all ({selected.size} selected)
+          </label>
+          <button
+            type="button"
+            disabled={!selected.size || deleting}
+            onClick={() => void deleteSelected()}
+            className="rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-sm text-red-700 disabled:opacity-50"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-semibold text-celebr8-dark">
-                {item.name}
-              </h2>
-              <span className="rounded bg-celebr8-bg px-2 py-1 text-xs uppercase text-celebr8-muted">
-                {item.status}
-              </span>
+            {deleting ? "Deleting…" : `Delete selected (${selected.size})`}
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {initiatives.map((item) => {
+          const checked = selected.has(item.id);
+          return (
+            <div
+              key={item.id}
+              className={`flex gap-3 rounded-lg border bg-celebr8-surface p-4 ${
+                checked
+                  ? "border-celebr8-primary/40"
+                  : "border-celebr8-primary/15"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => toggleSelected(item.id)}
+                className="mt-1 h-4 w-4 shrink-0 accent-celebr8-primary"
+                aria-label={`Select ${item.name}`}
+              />
+              <Link
+                href={`/initiatives/${item.id}`}
+                className="min-w-0 flex-1 hover:opacity-90"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-lg font-semibold text-celebr8-dark">
+                    {item.name}
+                  </h2>
+                  <span className="rounded bg-celebr8-bg px-2 py-1 text-xs uppercase text-celebr8-muted">
+                    {item.status}
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-celebr8-muted">
+                  {(JSON.parse(item.platformsJson) as string[]).join(", ")} ·{" "}
+                  {item._count.contentBriefs} content ·{" "}
+                  {item._count.approvalEvents} approvals ·{" "}
+                  {new Date(item.createdAt).toLocaleString()}
+                </p>
+                {item.strategy && (
+                  <p className="mt-2 text-sm text-celebr8-dark">
+                    Strategy ({item.strategy.status}):{" "}
+                    {item.strategy.centralIdea}
+                  </p>
+                )}
+              </Link>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void deleteOne(item.id, item.name)}
+                className="shrink-0 self-start rounded-md border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"
+              >
+                Delete
+              </button>
             </div>
-            <p className="mt-1 text-sm text-celebr8-muted">
-              {(JSON.parse(item.platformsJson) as string[]).join(", ")} ·{" "}
-              {item._count.contentBriefs} content · {item._count.approvalEvents}{" "}
-              approvals
-            </p>
-            {item.strategy && (
-              <p className="mt-2 text-sm text-celebr8-dark">
-                Strategy ({item.strategy.status}): {item.strategy.centralIdea}
-              </p>
-            )}
-          </Link>
-        ))}
+          );
+        })}
         {!initiatives.length && !error && (
           <p className="text-sm text-celebr8-muted">
-            No initiatives yet. Create a sample or submit via Slack{" "}
+            No initiatives yet. Click <strong>New initiative</strong> to pick a
+            type and generate media, or submit via Slack{" "}
             <code>/celebr8-initiative</code>.
           </p>
         )}
       </div>
+
+      <CreateInitiativeForm
+        open={showCreate}
+        creating={false}
+        onClose={() => setShowCreate(false)}
+        onError={(message) => setError(message || null)}
+        onCreated={(id) => {
+          setShowCreate(false);
+          void load();
+          router.push(`/initiatives/${id}`);
+        }}
+      />
     </main>
   );
 }

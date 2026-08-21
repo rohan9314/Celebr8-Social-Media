@@ -34,7 +34,7 @@ const CONTENT_TRANSITIONS: Record<ContentStatus, ContentStatus[]> = {
   awaiting_strategy_approval: ["queued", "archived", "failed"],
   queued: ["generating_images", "failed", "archived"],
   generating_images: ["composing_slides", "failed"],
-  composing_slides: ["rendering", "failed"],
+  composing_slides: ["rendering", "ready_for_zoho", "failed"],
   rendering: ["ready_for_zoho", "failed"],
   ready_for_zoho: ["submitting_to_zoho", "failed", "archived"],
   submitting_to_zoho: ["awaiting_review", "failed"],

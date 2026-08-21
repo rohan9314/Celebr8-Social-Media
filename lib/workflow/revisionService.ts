@@ -5,14 +5,16 @@ import { transitionContent } from "@/lib/workflow/contentPipeline";
 import { hashPrompt } from "@/lib/hermes/campaignPlanning";
 import { getImageGenerationProvider } from "@/lib/media/imageProviders";
 import { composeSlide } from "@/lib/media/composeSlide";
-import { renderSlideshow } from "@/lib/media/renderSlideshow";
+import { prepareContentMedia } from "@/lib/media/prepareContentMedia";
+import {
+  parseRequiredMedium,
+  shouldRenderSlideshow,
+} from "@/lib/media/requiredMedium";
 import {
   buildLocalMediaUrl,
-  mediaAbsolutePath,
   readMediaBuffer,
   saveMediaBuffer,
 } from "@/lib/media/storage";
-import path from "path";
 
 export async function requestRevision(input: {
   contentBriefId: string;
@@ -114,7 +116,6 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
       where: { id: revision.targetSlideId },
     });
 
-    // Only regenerate the targeted slide
     const newPrompt = `${slide.imagePrompt}\n\nRevision instruction: ${revision.instruction}`;
     const promptHash = hashPrompt(newPrompt);
     await prisma.slide.update({
@@ -142,7 +143,7 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
       buffer: image.buffer,
       mimeType: image.mimeType,
     });
-    const rawAsset = await prisma.mediaAsset.create({
+    await prisma.mediaAsset.create({
       data: {
         initiativeId: brief.initiativeId,
         contentBriefId: brief.id,
@@ -203,105 +204,22 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
       },
     });
 
-    void rawAsset;
-
-    // Rerender full slideshow using existing ready slides
-    const slides = await prisma.slide.findMany({
-      where: { slideshowSpecificationId: brief.slideshow.id },
-      orderBy: { slideNumber: "asc" },
+    const medium = parseRequiredMedium(brief.requiredMedium, brief.contentType);
+    const needsVideo = shouldRenderSlideshow({
+      requiredMedium: medium,
+      convertCarouselToVideo: brief.convertCarouselToVideo,
     });
-    const renderInputs = [];
-    for (const s of slides) {
-      const asset = await prisma.mediaAsset.findUniqueOrThrow({
-        where: { id: s.currentMediaAssetId! },
-      });
-      renderInputs.push({
-        imagePath: mediaAbsolutePath(asset.storageKey),
-        durationSeconds: s.durationSeconds,
-        motionEffect: s.motionEffect,
-        transitionEffect: s.transitionEffect,
-        width: brief.slideshow.width,
-        height: brief.slideshow.height,
-      });
+    if (needsVideo) {
+      await transitionContent(brief.id, "rendering").catch(() => undefined);
     }
 
-    const outDir = path.join(
-      process.cwd(),
-      "data",
-      "media",
-      brief.initiativeId,
-      brief.id,
-    );
-    const nextVersion = (brief.versions[0]?.versionNumber ?? 1) + 1;
-    const outputPath = path.join(outDir, `slideshow-v${nextVersion}.mp4`);
-    const thumbnailPath = path.join(outDir, `thumbnail-v${nextVersion}.jpg`);
-    await renderSlideshow({
-      slides: renderInputs,
-      width: brief.slideshow.width,
-      height: brief.slideshow.height,
-      outputPath,
-      thumbnailPath,
-    });
-
-    const fs = await import("fs/promises");
-    const videoBuf = await fs.readFile(outputPath);
-    const thumbBuf = await fs.readFile(thumbnailPath);
-    const videoSaved = await saveMediaBuffer({
-      initiativeId: brief.initiativeId,
-      contentBriefId: brief.id,
-      filename: `slideshow-v${nextVersion}.mp4`,
-      buffer: videoBuf,
-      mimeType: "video/mp4",
-    });
-    const thumbSaved = await saveMediaBuffer({
-      initiativeId: brief.initiativeId,
-      contentBriefId: brief.id,
-      filename: `thumbnail-v${nextVersion}.jpg`,
-      buffer: thumbBuf,
-      mimeType: "image/jpeg",
-    });
-    const videoAsset = await prisma.mediaAsset.create({
-      data: {
-        initiativeId: brief.initiativeId,
-        contentBriefId: brief.id,
-        type: "slideshow_video",
-        storageKey: videoSaved.storageKey,
-        publicUrl: buildLocalMediaUrl(videoSaved.storageKey),
-        mimeType: "video/mp4",
-        fileSizeBytes: videoSaved.fileSizeBytes,
-        checksum: videoSaved.checksum,
-        status: "ready",
-      },
-    });
-    const thumbAsset = await prisma.mediaAsset.create({
-      data: {
-        initiativeId: brief.initiativeId,
-        contentBriefId: brief.id,
-        type: "thumbnail",
-        storageKey: thumbSaved.storageKey,
-        publicUrl: buildLocalMediaUrl(thumbSaved.storageKey),
-        mimeType: "image/jpeg",
-        fileSizeBytes: thumbSaved.fileSizeBytes,
-        checksum: thumbSaved.checksum,
-        status: "ready",
-      },
-    });
-
-    const version = await prisma.contentVersion.create({
-      data: {
-        contentBriefId: brief.id,
-        versionNumber: nextVersion,
-        caption: brief.caption,
-        hashtagsJson: brief.hashtagsJson,
-        renderedAssetId: videoAsset.id,
-        thumbnailAssetId: thumbAsset.id,
-        source: "regeneration",
-      },
-    });
-    await prisma.contentBrief.update({
-      where: { id: brief.id },
-      data: { currentVersionId: version.id, caption: brief.caption },
-    });
+    // Conditional media router: still/carousel stay images; only slideshow → MP4.
+    const prepared = await prepareContentMedia(brief.id);
+    const nextVersion = (
+      await prisma.contentVersion.findUniqueOrThrow({
+        where: { id: prepared.versionId },
+      })
+    ).versionNumber;
 
     await transitionContent(brief.id, "ready_for_zoho");
     await enqueueJob({

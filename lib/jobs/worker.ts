@@ -78,11 +78,16 @@ export async function runWorkerOnce(): Promise<boolean> {
     await processJobByIdPayload(job.type as JobType, payload);
     await completeJob(job.id, { ok: true });
   } catch (error) {
-    await failJob(
-      job.id,
-      error instanceof Error ? error.message : String(error),
-      true,
+    const message = error instanceof Error ? error.message : String(error);
+    const lower = message.toLowerCase();
+    const retryable = !(
+      lower.includes("no credits") ||
+      lower.includes("billing") ||
+      lower.includes("insufficient") ||
+      lower.includes("not configured") ||
+      lower.includes("content_medium_not_video")
     );
+    await failJob(job.id, message, retryable);
   }
   return true;
 }

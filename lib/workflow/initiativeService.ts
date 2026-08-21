@@ -148,9 +148,11 @@ export async function getInitiativeDetail(initiativeId: string) {
     include: {
       strategy: true,
       contentBriefs: {
+        orderBy: { createdAt: "asc" },
         include: {
           slideshow: { include: { slides: { orderBy: { slideNumber: "asc" } } } },
           versions: { orderBy: { versionNumber: "desc" } },
+          mediaAssets: { orderBy: { createdAt: "desc" } },
           reviewPackages: { orderBy: { createdAt: "desc" } },
           approvalEvents: { orderBy: { createdAt: "desc" } },
         },
@@ -159,4 +161,38 @@ export async function getInitiativeDetail(initiativeId: string) {
       jobs: { orderBy: { createdAt: "desc" }, take: 50 },
     },
   });
+}
+
+export async function deleteInitiative(initiativeId: string): Promise<void> {
+  const existing = await prisma.initiative.findUnique({
+    where: { id: initiativeId },
+    select: { id: true, name: true },
+  });
+  if (!existing) throw new Error("Initiative not found");
+
+  await prisma.initiative.delete({ where: { id: initiativeId } });
+
+  const { deleteInitiativeMedia } = await import("@/lib/media/storage");
+  await deleteInitiativeMedia(initiativeId);
+}
+
+export async function deleteInitiatives(
+  initiativeIds: string[],
+): Promise<{ deleted: number; ids: string[] }> {
+  const unique = [...new Set(initiativeIds.map((id) => id.trim()).filter(Boolean))];
+  if (!unique.length) throw new Error("No initiatives selected");
+
+  const existing = await prisma.initiative.findMany({
+    where: { id: { in: unique } },
+    select: { id: true },
+  });
+  const ids = existing.map((row) => row.id);
+  if (!ids.length) throw new Error("None of the selected initiatives were found");
+
+  await prisma.initiative.deleteMany({ where: { id: { in: ids } } });
+
+  const { deleteInitiativeMedia } = await import("@/lib/media/storage");
+  await Promise.all(ids.map((id) => deleteInitiativeMedia(id)));
+
+  return { deleted: ids.length, ids };
 }

@@ -38,6 +38,14 @@ enum ContentType {
   text_post
 }
 
+/// Normalized publishable medium — drives prepareContentMedia routing.
+enum RequiredMedium {
+  still_image
+  carousel
+  slideshow_video
+  text_only
+}
+
 enum ContentStatus {
   brief_created
   awaiting_strategy_approval
@@ -274,26 +282,29 @@ model CampaignStrategy {
 }
 
 model ContentBrief {
-  id                   String        @id @default(cuid())
+  id                   String         @id @default(cuid())
   initiativeId         String
   campaignStrategyId   String
   campaignPillarId     String?
   contentType          ContentType
+  /// Normalized medium for prepareContentMedia. Derived from contentType when unset historically.
+  requiredMedium       RequiredMedium @default(slideshow_video)
+  convertCarouselToVideo Boolean      @default(false)
   platform             String
   title                String
   objective            String
   targetAudience       String
   coreMessage          String
   callToAction         String?
-  caption              String        @default("")
-  hashtagsJson         String        @default("[]")
-  mentionsJson         String        @default("[]")
+  caption              String         @default("")
+  hashtagsJson         String         @default("[]")
+  mentionsJson         String         @default("[]")
   proposedPublishAt    DateTime?
-  status               ContentStatus @default(brief_created)
+  status               ContentStatus  @default(brief_created)
   currentVersionId     String?
   errorMessage         String?
-  createdAt            DateTime      @default(now())
-  updatedAt            DateTime      @updatedAt
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
 
   initiative         Initiative           @relation(fields: [initiativeId], references: [id], onDelete: Cascade)
   campaignStrategy   CampaignStrategy     @relation(fields: [campaignStrategyId], references: [id], onDelete: Cascade)
@@ -305,11 +316,58 @@ model ContentBrief {
   revisionRequests   RevisionRequest[]
   publishingRecords  PublishingRecord[]
   auditEvents        AuditEvent[]
+  renderPlans        StoredRenderPlan[]
+  mediaRenders       MediaRender[]
 
   @@index([initiativeId])
   @@index([status])
   @@index([currentVersionId])
   @@index([platform])
+  @@index([requiredMedium])
+}
+
+model StoredRenderPlan {
+  id               String   @id @default(cuid())
+  contentBriefId   String
+  contentVersionId String?
+  provider         String
+  planJson         String
+  planHash         String
+  createdAt        DateTime @default(now())
+
+  contentBrief ContentBrief  @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  mediaRenders MediaRender[]
+
+  @@index([contentBriefId])
+  @@index([planHash])
+  @@unique([contentBriefId, planHash])
+}
+
+model MediaRender {
+  id                 String    @id @default(cuid())
+  contentBriefId     String
+  contentVersionId   String?
+  renderPlanId       String
+  renderer           String    @default("ffmpeg")
+  status             String    @default("queued")
+  outputAssetId      String?
+  thumbnailAssetId   String?
+  durationSeconds    Float?
+  width              Int?
+  height             Int?
+  fps                Int?
+  renderKey          String    @unique
+  errorCode          String?
+  errorMessage       String?
+  createdAt          DateTime  @default(now())
+  startedAt          DateTime?
+  completedAt        DateTime?
+
+  contentBrief ContentBrief     @relation(fields: [contentBriefId], references: [id], onDelete: Cascade)
+  renderPlan   StoredRenderPlan @relation(fields: [renderPlanId], references: [id], onDelete: Cascade)
+
+  @@index([contentBriefId])
+  @@index([status])
 }
 
 model SlideshowSpecification {
