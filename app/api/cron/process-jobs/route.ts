@@ -1,14 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runWorkerOnce } from "@/lib/jobs/worker";
+import { drainAndMaybeContinue } from "@/lib/jobs/drain";
 import { syncZohoReviewDecisions } from "@/lib/zoho/client";
 import { featureFlags } from "@/lib/config/featureFlags";
 
 export const runtime = "nodejs";
+/** Hobby allows up to 60s; used for drain hops + daily recovery. */
 export const maxDuration = 60;
 
 /**
- * Vercel Cron (or manual) drain for the shared job queue.
- * Auth: Authorization: Bearer $CRON_SECRET
+ * Shared job drain endpoint.
+ * - Called from Slack after() continuations (hop chain)
+ * - Called once daily by Vercel Hobby cron as a stranded-job recovery sweep
+ *
+ * Auth: Authorization: Bearer $CRON_SECRET (required on Vercel)
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
@@ -25,20 +29,30 @@ export async function GET(req: NextRequest) {
   }
 
   const max = Math.min(
-    20,
-    Number(req.nextUrl.searchParams.get("max") ?? "8") || 8,
+    40,
+    Number(req.nextUrl.searchParams.get("max") ?? "12") || 12,
   );
-  let processed = 0;
-  for (let i = 0; i < max; i++) {
-    const did = await runWorkerOnce();
-    if (!did) break;
-    processed += 1;
-  }
+  const hop = Math.max(0, Number(req.nextUrl.searchParams.get("hop") ?? "0") || 0);
+  const recovery = req.nextUrl.searchParams.get("recovery") === "1";
+
+  // Leave headroom under maxDuration for Zoho sync on recovery sweeps.
+  const budgetMs = recovery ? 40_000 : 48_000;
+
+  const drain = await drainAndMaybeContinue({
+    maxJobs: max,
+    budgetMs,
+    hop,
+  });
 
   let zohoSync: { checked: number; applied: number } | undefined;
-  if (featureFlags.zohoStatusSyncEnabled()) {
+  if (recovery && featureFlags.zohoStatusSyncEnabled()) {
     zohoSync = await syncZohoReviewDecisions();
   }
 
-  return NextResponse.json({ processed, zohoSync });
+  return NextResponse.json({
+    ...drain,
+    hop,
+    recovery,
+    zohoSync,
+  });
 }

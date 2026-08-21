@@ -1,8 +1,8 @@
 {
   "crons": [
     {
-      "path": "/api/cron/process-jobs?max=8",
-      "schedule": "*/2 * * * *"
+      "path": "/api/cron/process-jobs?max=20&recovery=1&hop=0",
+      "schedule": "0 16 * * *"
     }
   ]
 }

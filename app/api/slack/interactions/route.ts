@@ -8,23 +8,35 @@ import {
 import { featureFlags } from "@/lib/config/featureFlags";
 
 export const runtime = "nodejs";
-/** Acknowledge Slack quickly; heavy Hermes/media work continues via after() + job queue. */
-export const maxDuration = 30;
+/**
+ * Slack ACK must be fast; after() continues draining jobs within this budget,
+ * then schedules hop continuations for the rest of the chain.
+ */
+export const maxDuration = 60;
 
 /**
- * Kick a few queued jobs after the Slack response is sent.
- * Does not wait for full media generation — that continues via cron/worker.
+ * After Slack responds, drain the queue with a time budget and chain further
+ * serverless hops if work remains. Does not block the Slack 3s ACK.
  */
 function kickBackgroundJobs(): void {
   after(async () => {
     try {
-      const { runWorkerOnce } = await import("@/lib/jobs/worker");
-      // Start strategy (and follow-ons if they finish quickly). Cap to avoid
-      // burning the whole serverless budget on one Slack submit.
-      for (let i = 0; i < 3; i++) {
-        const did = await runWorkerOnce();
-        if (!did) break;
-      }
+      const { drainAndMaybeContinue } = await import("@/lib/jobs/drain");
+      const result = await drainAndMaybeContinue({
+          maxJobs: Number(process.env.JOB_DRAIN_MAX_JOBS ?? "10") || 10,
+          budgetMs: Number(process.env.JOB_DRAIN_BUDGET_MS ?? "45000") || 45000,
+        hop: 0,
+      });
+      console.info(
+        JSON.stringify({
+          event: "slack_after_drain",
+          processed: result.processed,
+          hasMore: result.hasMore,
+          continuationScheduled: result.continuationScheduled,
+          stoppedReason: result.stoppedReason,
+          elapsedMs: result.elapsedMs,
+        }),
+      );
     } catch (error) {
       console.error(
         "[slack] background job kick failed:",
