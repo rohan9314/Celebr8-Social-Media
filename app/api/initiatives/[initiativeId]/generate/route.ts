@@ -4,6 +4,8 @@ import { enqueueJob } from "@/lib/jobs/queue";
 import { runWorkerOnce } from "@/lib/jobs/worker";
 import { featureFlags } from "@/lib/config/featureFlags";
 
+export const maxDuration = 60;
+
 /**
  * Kick (or resume) generation for an initiative and process queued jobs
  * until idle or max steps. Used by the UI so users never need a manual
@@ -52,6 +54,39 @@ export async function POST(
       initiativeId,
       payload: { initiativeId },
       idempotencyKey: `briefs:${initiativeId}`,
+    });
+  }
+
+  // Re-queue failed / stuck media pipelines so Retry works from the UI.
+  const briefsNeedingMedia = await prisma.contentBrief.findMany({
+    where: {
+      initiativeId,
+      status: {
+        in: [
+          "queued",
+          "brief_created",
+          "generating_images",
+          "composing_slides",
+          "rendering",
+          "failed",
+        ],
+      },
+      contentType: { not: "text_post" },
+    },
+    select: { id: true, status: true },
+  });
+  for (const brief of briefsNeedingMedia) {
+    if (brief.status === "failed") {
+      await prisma.contentBrief.update({
+        where: { id: brief.id },
+        data: { status: "queued", errorMessage: null },
+      });
+    }
+    await enqueueJob({
+      type: "GENERATE_CONTENT_PIPELINE",
+      initiativeId,
+      payload: { contentBriefId: brief.id },
+      idempotencyKey: `pipeline:${brief.id}`,
     });
   }
 

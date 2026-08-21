@@ -88,6 +88,21 @@ export async function buildOrderedSlideshowSequence(input: {
       );
     }
     const imagePath = resolveImagePath(asset.storageKey);
+    if (asset.publicUrl && /^https?:\/\//i.test(asset.publicUrl)) {
+      // Durable remote URL (e.g. Vercel Blob) — file may not exist locally.
+      ordered.push({
+        sceneIndex: slide.slideNumber - 1,
+        slideId: slide.id,
+        slideNumber: slide.slideNumber,
+        imageAssetId: asset.id,
+        imagePath: asset.publicUrl,
+        durationSeconds: slide.durationSeconds,
+        motionEffect: slide.motionEffect,
+        transitionEffect: slide.transitionEffect,
+        overlayText: slide.overlayText ?? undefined,
+      });
+      continue;
+    }
     try {
       const st = await fs.stat(imagePath);
       if (!st.isFile() || st.size <= 0) {

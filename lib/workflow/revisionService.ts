@@ -11,8 +11,6 @@ import {
   shouldRenderSlideshow,
 } from "@/lib/media/requiredMedium";
 import {
-  buildLocalMediaUrl,
-  readMediaBuffer,
   saveMediaBuffer,
 } from "@/lib/media/storage";
 
@@ -153,7 +151,7 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
         model: image.model,
         prompt: newPrompt,
         storageKey: saved.storageKey,
-        publicUrl: buildLocalMediaUrl(saved.storageKey),
+        publicUrl: saved.publicUrl,
         mimeType: image.mimeType,
         width: image.width,
         height: image.height,
@@ -186,7 +184,7 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
         slideId: slide.id,
         type: "composed_slide",
         storageKey: composedSaved.storageKey,
-        publicUrl: buildLocalMediaUrl(composedSaved.storageKey),
+        publicUrl: composedSaved.publicUrl,
         mimeType: "image/png",
         width: brief.slideshow.width,
         height: brief.slideshow.height,
@@ -267,6 +265,4 @@ export async function processRevision(revisionRequestId: string): Promise<void> 
     where: { id: revision.id },
     data: { status: "completed", completedAt: new Date() },
   });
-
-  void readMediaBuffer;
 }

@@ -19,10 +19,12 @@ import {
   defaultSlideDurationSeconds,
 } from "@/lib/media/slideshowSequence";
 import {
-  buildLocalMediaUrl,
   saveMediaBuffer,
+  materializeLocalMediaFile,
+  isBlobStorageEnabled,
 } from "@/lib/media/storage";
 import type { MediaAsset, RequiredMedium } from "@/lib/generated/prisma";
+import os from "os";
 
 export interface PreparedContentMedia {
   requiredMedium: RequiredMedium;
@@ -355,16 +357,25 @@ export async function prepareContentMedia(
     },
   });
 
-  const outDir = path.join(
-    process.cwd(),
-    "data",
-    "media",
-    brief.initiativeId,
-    contentBriefId,
-  );
-  await fs.mkdir(outDir, { recursive: true });
-  const outputPath = path.join(outDir, `slideshow-${planHash}.mp4`);
-  const thumbnailPath = path.join(outDir, `thumbnail-${planHash}.jpg`);
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "celebr8-slideshow-"));
+  const outputPath = path.join(workDir, `slideshow-${planHash}.mp4`);
+  const thumbnailPath = path.join(workDir, `thumbnail-${planHash}.jpg`);
+
+  // Materialize remote Blob URLs to local files for FFmpeg.
+  const localByAssetId = new Map<string, string>();
+  for (const ordered of orderedSlides) {
+    const asset = uniqueComposed.find((a) => a.id === ordered.imageAssetId);
+    if (!asset) {
+      throw new Error(`Missing composed asset ${ordered.imageAssetId}`);
+    }
+    const localPath = await materializeLocalMediaFile({
+      storageKey: asset.storageKey,
+      publicUrl: asset.publicUrl,
+      tmpDir: workDir,
+      filename: `in-${String(ordered.sceneIndex).padStart(3, "0")}.png`,
+    });
+    localByAssetId.set(asset.id, localPath);
+  }
 
   // Map plan → renderer strictly by sorted order + asset id; never by async/DB order.
   const byAssetId = new Map(
@@ -384,9 +395,13 @@ export async function prepareContentMedia(
           `Slide order mismatch: plan order ${index + 1} maps to sceneIndex ${ordered.sceneIndex}`,
         );
       }
+      const imagePath = localByAssetId.get(s.imageAssetId);
+      if (!imagePath) {
+        throw new Error(`No local image path for asset ${s.imageAssetId}`);
+      }
       return {
         slideId: ordered.slideId,
-        imagePath: ordered.imagePath,
+        imagePath,
         durationSeconds: s.durationSeconds,
         overlayText: s.overlayText,
         motionEffect: s.motionEffect,
@@ -399,6 +414,17 @@ export async function prepareContentMedia(
       `Render slide count ${renderSlides.length} != expected ${orderedSlides.length}`,
     );
   }
+
+  console.info(
+    JSON.stringify({
+      event: "slideshow_stitch_started",
+      initiativeId: brief.initiativeId,
+      contentBriefId,
+      slideCount: renderSlides.length,
+      useBlob: isBlobStorageEnabled(),
+      renderKey,
+    }),
+  );
 
   let renderResult;
   try {
@@ -436,6 +462,7 @@ export async function prepareContentMedia(
         error: message,
       }),
     );
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
 
@@ -455,6 +482,17 @@ export async function prepareContentMedia(
     buffer: thumbBuf,
     mimeType: "image/jpeg",
   });
+  await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+
+  console.info(
+    JSON.stringify({
+      event: "slideshow_stitch_completed",
+      initiativeId: brief.initiativeId,
+      contentBriefId,
+      videoBytes: videoSaved.fileSizeBytes,
+      durationSeconds: renderResult.durationSeconds,
+    }),
+  );
 
   const existingVideo = await prisma.mediaAsset.findFirst({
     where: { idempotencyKey: `render:${renderKey}` },
@@ -467,7 +505,7 @@ export async function prepareContentMedia(
         contentBriefId,
         type: "slideshow_video",
         storageKey: videoSaved.storageKey,
-        publicUrl: buildLocalMediaUrl(videoSaved.storageKey),
+        publicUrl: videoSaved.publicUrl,
         mimeType: "video/mp4",
         width: renderResult.width,
         height: renderResult.height,
@@ -497,7 +535,7 @@ export async function prepareContentMedia(
         contentBriefId,
         type: "thumbnail",
         storageKey: thumbSaved.storageKey,
-        publicUrl: buildLocalMediaUrl(thumbSaved.storageKey),
+        publicUrl: thumbSaved.publicUrl,
         mimeType: "image/jpeg",
         fileSizeBytes: thumbSaved.fileSizeBytes,
         checksum: thumbSaved.checksum,

@@ -20,9 +20,12 @@
     "seed:mothers-day": "tsx scripts/seed-mothers-day.ts"
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "@prisma/adapter-better-sqlite3": "^7.9.1",
     "@prisma/adapter-pg": "^7.9.1",
     "@prisma/client": "^7.9.1",
+    "@vercel/blob": "^2.8.0",
     "@vercel/functions": "^3.9.5",
     "better-sqlite3": "^13.0.2",
     "dotenv": "^17.4.2",
@@ -39,6 +42,7 @@
     "@eslint/eslintrc": "^3.3.1",
     "@tailwindcss/postcss": "^4.1.8",
     "@types/better-sqlite3": "^7.6.13",
+    "@types/ffmpeg-installer__ffmpeg": "^1.0.2",
     "@types/node": "^22.15.29",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.1.6",

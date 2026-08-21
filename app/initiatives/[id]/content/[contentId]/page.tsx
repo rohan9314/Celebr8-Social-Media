@@ -66,6 +66,21 @@ export default function ContentDetailPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!content) return;
+    const status = String(content.status ?? "");
+    const inProgress = [
+      "queued",
+      "brief_created",
+      "generating_images",
+      "composing_slides",
+      "rendering",
+    ].includes(status);
+    if (!inProgress) return;
+    const t = setInterval(() => void load(), 4000);
+    return () => clearInterval(t);
+  }, [content, load]);
+
   async function action(body: Record<string, unknown>) {
     setMessage(null);
     const res = await fetch(`/api/content/${params.contentId}`, {
@@ -119,6 +134,20 @@ export default function ContentDetailPage() {
       m.type === "slideshow_video" ||
       (m.mimeType?.startsWith("video/") && m.publicUrl),
   );
+  const wantsVideo =
+    content.requiredMedium === "slideshow_video" ||
+    content.contentType === "slideshow_video" ||
+    (content.requiredMedium === "carousel" &&
+      Boolean(content.convertCarouselToVideo));
+  const status = asText(content.status);
+  const isFailed = status === "failed";
+  const isGenerating = [
+    "queued",
+    "brief_created",
+    "generating_images",
+    "composing_slides",
+    "rendering",
+  ].includes(status);
 
   return (
     <main className="mx-auto max-w-5xl space-y-8 px-6 py-10">
@@ -137,6 +166,20 @@ export default function ContentDetailPage() {
           {asText(content.platform)} ·{" "}
           {asText(content.contentType).replaceAll("_", " ")}
         </p>
+        {isFailed && (
+          <p className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            Generation failed
+            {typeof content.errorMessage === "string" && content.errorMessage
+              ? `: ${content.errorMessage}`
+              : "."}
+          </p>
+        )}
+        {isGenerating && (
+          <p className="mt-3 flex items-center gap-2 text-sm text-celebr8-muted">
+            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-celebr8-primary border-t-transparent" />
+            Media generation in progress…
+          </p>
+        )}
         <p className="mt-3 rounded border border-celebr8-primary/15 bg-celebr8-surface px-3 py-2 text-sm text-celebr8-dark">
           <span className="font-semibold">Medium:</span>{" "}
           {asText(
@@ -313,14 +356,21 @@ export default function ContentDetailPage() {
         {!media.length && (
           <p className="text-sm text-celebr8-muted">No media assets yet.</p>
         )}
-        {video?.publicUrl &&
-          (content.requiredMedium === "slideshow_video" ||
-            content.contentType === "slideshow_video") && (
+        {video?.publicUrl && wantsVideo && (
           <video
             controls
+            playsInline
             className="max-h-96 w-full rounded border border-celebr8-primary/15 bg-black"
             src={video.publicUrl}
           />
+        )}
+        {wantsVideo && !video?.publicUrl && isFailed && (
+          <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            Expected an MP4 for this video medium, but none was produced.
+          </p>
+        )}
+        {wantsVideo && !video?.publicUrl && isGenerating && (
+          <p className="text-sm text-celebr8-muted">Building slideshow MP4…</p>
         )}
         {(content.requiredMedium === "still_image" ||
           content.contentType === "single_image") &&

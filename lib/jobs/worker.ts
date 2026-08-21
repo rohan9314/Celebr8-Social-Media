@@ -15,6 +15,8 @@ import { sendLifecycleSlackNotification } from "@/lib/slack/initiativeIntake";
 import { processRevision } from "@/lib/workflow/revisionService";
 import { scheduleApprovedContent } from "@/lib/workflow/publishing";
 import { featureFlags } from "@/lib/config/featureFlags";
+import { markContentGenerationFailed } from "@/lib/workflow/markContentFailed";
+import { prisma } from "@/lib/db";
 
 export async function processJobByIdPayload(
   type: JobType,
@@ -85,9 +87,28 @@ export async function runWorkerOnce(): Promise<boolean> {
       lower.includes("billing") ||
       lower.includes("insufficient") ||
       lower.includes("not configured") ||
-      lower.includes("content_medium_not_video")
+      lower.includes("content_medium_not_video") ||
+      lower.includes("ffmpeg unavailable")
     );
     await failJob(job.id, message, retryable);
+
+    // When retries are exhausted, surface failure on the content brief/slides
+    // so the UI stops spinning forever.
+    if (job.type === "GENERATE_CONTENT_PIPELINE") {
+      const refreshed = await prisma.job.findUnique({ where: { id: job.id } });
+      const payload = JSON.parse(job.payloadJson) as {
+        contentBriefId?: string;
+      };
+      if (
+        refreshed?.status === "failed" &&
+        typeof payload.contentBriefId === "string"
+      ) {
+        await markContentGenerationFailed({
+          contentBriefId: payload.contentBriefId,
+          errorMessage: message,
+        }).catch(() => undefined);
+      }
+    }
   }
   return true;
 }

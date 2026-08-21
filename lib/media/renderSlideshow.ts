@@ -6,6 +6,10 @@ import sharp from "sharp";
 import { featureFlags } from "@/lib/config/featureFlags";
 import type { MotionEffect, TransitionEffect } from "@/lib/generated/prisma";
 import { defaultSlideDurationSeconds } from "@/lib/media/slideshowSequence";
+import {
+  resolveFfmpegPath,
+  resolveFfprobePath,
+} from "@/lib/media/ffmpegPaths";
 
 export interface RenderSlideInput {
   imagePath: string;
@@ -41,11 +45,11 @@ export interface RenderSlideshowResult {
 }
 
 function ffmpegBin(): string {
-  return process.env.FFMPEG_PATH ?? "ffmpeg";
+  return resolveFfmpegPath();
 }
 
 function ffprobeBin(): string {
-  return process.env.FFPROBE_PATH ?? "ffprobe";
+  return resolveFfprobePath();
 }
 
 function even(n: number): number {

@@ -13,7 +13,6 @@ import { enqueueJob } from "@/lib/jobs/queue";
 import { getImageGenerationProvider } from "@/lib/media/imageProviders";
 import { composeSlide } from "@/lib/media/composeSlide";
 import {
-  buildLocalMediaUrl,
   saveMediaBuffer,
 } from "@/lib/media/storage";
 import { featureFlags } from "@/lib/config/featureFlags";
@@ -412,10 +411,68 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
 
   await transitionContent(contentBriefId, "generating_images");
   const provider = getImageGenerationProvider();
-  const concurrency = Number(process.env.IMAGE_GENERATION_MAX_CONCURRENCY ?? "3");
+  const concurrency = Math.max(
+    1,
+    Number(process.env.IMAGE_GENERATION_MAX_CONCURRENCY ?? "3") || 3,
+  );
+  const budgetMs = Math.max(
+    15_000,
+    Number(process.env.PIPELINE_BUDGET_MS ?? "50000") || 50_000,
+  );
+  const startedAt = Date.now();
 
-  const slides = brief.slideshow.slides;
+  console.info(
+    JSON.stringify({
+      event: "media_generation_started",
+      contentBriefId,
+      initiativeId: brief.initiativeId,
+      slideCount: brief.slideshow.slides.length,
+      concurrency,
+      provider: provider.name,
+    }),
+  );
+
+  // Clear sticky generating/failed from prior killed attempts so retries can proceed.
+  await prisma.slide.updateMany({
+    where: {
+      slideshowSpecificationId: brief.slideshow.id,
+      generationStatus: { in: ["generating", "failed"] },
+    },
+    data: { generationStatus: "pending", errorMessage: null },
+  });
+  // Interrupted compose should retry from generated raw (not re-image).
+  await prisma.slide.updateMany({
+    where: {
+      slideshowSpecificationId: brief.slideshow.id,
+      generationStatus: "composing",
+    },
+    data: { generationStatus: "generated", errorMessage: null },
+  });
+
+  const slides = await prisma.slide.findMany({
+    where: { slideshowSpecificationId: brief.slideshow.id },
+    orderBy: { slideNumber: "asc" },
+  });
   for (let i = 0; i < slides.length; i += concurrency) {
+    if (Date.now() - startedAt > budgetMs) {
+      // Resume via another job hop — do not leave work unfinished silently.
+      await enqueueJob({
+        type: "GENERATE_CONTENT_PIPELINE",
+        initiativeId: brief.initiativeId,
+        payload: { contentBriefId },
+        idempotencyKey: `pipeline:${contentBriefId}:resume:${Date.now()}`,
+      });
+      console.info(
+        JSON.stringify({
+          event: "media_generation_budget_requeue",
+          contentBriefId,
+          processedThrough: i,
+          elapsedMs: Date.now() - startedAt,
+        }),
+      );
+      return;
+    }
+
     const batch = slides.slice(i, i + concurrency);
     await Promise.all(
       batch.map(async (slide) => {
@@ -427,93 +484,150 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
         }
 
         const idempotencyKey = `${brief.initiativeId}:${contentBriefId}:${slide.id}:v1:${slide.promptHash ?? hashPrompt(slide.imagePrompt)}`;
-        const existing = await prisma.mediaAsset.findUnique({
-          where: { idempotencyKey },
-        });
-        if (existing?.status === "ready") {
+        try {
+          const existing = await prisma.mediaAsset.findUnique({
+            where: { idempotencyKey },
+          });
+          if (existing?.status === "ready") {
+            await prisma.slide.update({
+              where: { id: slide.id },
+              data: {
+                generationStatus: "generated",
+                currentMediaAssetId: existing.id,
+              },
+            });
+            return;
+          }
+
+          await prisma.slide.update({
+            where: { id: slide.id },
+            data: { generationStatus: "generating", errorMessage: null },
+          });
+
+          console.info(
+            JSON.stringify({
+              event: "image_provider_request_started",
+              contentBriefId,
+              slideId: slide.id,
+              slideNumber: slide.slideNumber,
+              provider: provider.name,
+            }),
+          );
+
+          const visual = JSON.parse(brief.slideshow!.visualStyleJson) as {
+            consistencyPrompt?: string;
+          };
+          const fullPrompt = [
+            `Campaign: ${brief.initiative.name}`,
+            `Objective: ${brief.objective}`,
+            `Audience: ${brief.targetAudience}`,
+            `Primary message: ${brief.coreMessage}`,
+            `Visual direction: ${visual.consistencyPrompt ?? ""}`,
+            `Current slide: ${slide.imagePrompt}`,
+            `Composition: ${brief.slideshow!.aspectRatio} ${brief.slideshow!.width}x${brief.slideshow!.height}. Leave safe negative space near the top for overlay text. Do not include words, captions, logos, buttons, watermarks, or interface labels.`,
+            "Quality: Natural expressions, anatomically plausible hands, realistic lighting, professional social-campaign photography.",
+          ].join("\n\n");
+
+          const image = await provider.generateImage({
+            prompt: fullPrompt,
+            negativePrompt: slide.negativePrompt ?? undefined,
+            width: brief.slideshow!.width,
+            height: brief.slideshow!.height,
+            idempotencyKey,
+          });
+
+          console.info(
+            JSON.stringify({
+              event: "image_provider_response_received",
+              contentBriefId,
+              slideId: slide.id,
+              bytes: image.buffer.byteLength,
+            }),
+          );
+
+          const saved = await saveMediaBuffer({
+            initiativeId: brief.initiativeId,
+            contentBriefId,
+            filename: `slide-${slide.slideNumber}-raw.png`,
+            buffer: image.buffer,
+            mimeType: image.mimeType,
+          });
+
+          const asset = await prisma.mediaAsset.create({
+            data: {
+              initiativeId: brief.initiativeId,
+              contentBriefId,
+              slideId: slide.id,
+              type: "raw_generated_image",
+              provider: image.provider,
+              providerAssetId: image.providerAssetId,
+              prompt: fullPrompt,
+              negativePrompt: slide.negativePrompt,
+              model: image.model,
+              storageKey: saved.storageKey,
+              publicUrl: saved.publicUrl,
+              mimeType: image.mimeType,
+              width: image.width,
+              height: image.height,
+              fileSizeBytes: saved.fileSizeBytes,
+              checksum: saved.checksum,
+              status: "ready",
+              idempotencyKey,
+            },
+          });
+
           await prisma.slide.update({
             where: { id: slide.id },
             data: {
               generationStatus: "generated",
-              currentMediaAssetId: existing.id,
+              currentMediaAssetId: asset.id,
+              errorMessage: null,
             },
           });
-          return;
-        }
 
-        await prisma.slide.update({
-          where: { id: slide.id },
-          data: { generationStatus: "generating" },
-        });
+          console.info(
+            JSON.stringify({
+              event: "image_persisted",
+              contentBriefId,
+              slideId: slide.id,
+              assetId: asset.id,
+              publicUrlHost: (() => {
+                try {
+                  return new URL(saved.publicUrl).host;
+                } catch {
+                  return "local";
+                }
+              })(),
+            }),
+          );
 
-        const visual = JSON.parse(brief.slideshow!.visualStyleJson) as {
-          consistencyPrompt?: string;
-        };
-        const fullPrompt = [
-          `Campaign: ${brief.initiative.name}`,
-          `Objective: ${brief.objective}`,
-          `Audience: ${brief.targetAudience}`,
-          `Primary message: ${brief.coreMessage}`,
-          `Visual direction: ${visual.consistencyPrompt ?? ""}`,
-          `Current slide: ${slide.imagePrompt}`,
-          `Composition: ${brief.slideshow!.aspectRatio} ${brief.slideshow!.width}x${brief.slideshow!.height}. Leave safe negative space near the top for overlay text. Do not include words, captions, logos, buttons, watermarks, or interface labels.`,
-          "Quality: Natural expressions, anatomically plausible hands, realistic lighting, professional social-campaign photography.",
-        ].join("\n\n");
-
-        const image = await provider.generateImage({
-          prompt: fullPrompt,
-          negativePrompt: slide.negativePrompt ?? undefined,
-          width: brief.slideshow!.width,
-          height: brief.slideshow!.height,
-          idempotencyKey,
-        });
-
-        const saved = await saveMediaBuffer({
-          initiativeId: brief.initiativeId,
-          contentBriefId,
-          filename: `slide-${slide.slideNumber}-raw.png`,
-          buffer: image.buffer,
-          mimeType: image.mimeType,
-        });
-
-        const asset = await prisma.mediaAsset.create({
-          data: {
+          await writeAuditEvent({
+            eventType: "slide.image_generated",
+            source: "worker",
             initiativeId: brief.initiativeId,
             contentBriefId,
-            slideId: slide.id,
-            type: "raw_generated_image",
-            provider: image.provider,
-            providerAssetId: image.providerAssetId,
-            prompt: fullPrompt,
-            negativePrompt: slide.negativePrompt,
-            model: image.model,
-            storageKey: saved.storageKey,
-            publicUrl: buildLocalMediaUrl(saved.storageKey),
-            mimeType: image.mimeType,
-            width: image.width,
-            height: image.height,
-            fileSizeBytes: saved.fileSizeBytes,
-            checksum: saved.checksum,
-            status: "ready",
-            idempotencyKey,
-          },
-        });
-
-        await prisma.slide.update({
-          where: { id: slide.id },
-          data: {
-            generationStatus: "generated",
-            currentMediaAssetId: asset.id,
-          },
-        });
-
-        await writeAuditEvent({
-          eventType: "slide.image_generated",
-          source: "worker",
-          initiativeId: brief.initiativeId,
-          contentBriefId,
-          metadata: { slideId: slide.id, provider: image.provider },
-        });
+            metadata: { slideId: slide.id, provider: image.provider },
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          await prisma.slide.update({
+            where: { id: slide.id },
+            data: {
+              generationStatus: "failed",
+              errorMessage: message.slice(0, 500),
+            },
+          });
+          console.error(
+            JSON.stringify({
+              event: "image_generation_failed",
+              contentBriefId,
+              slideId: slide.id,
+              error: message.slice(0, 300),
+            }),
+          );
+          throw error;
+        }
       }),
     );
   }
@@ -543,7 +657,7 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
 
     const rawBuffer = await (
       await import("@/lib/media/storage")
-    ).readMediaBuffer(currentAsset.storageKey);
+    ).readMediaAssetBytes(currentAsset);
 
     await prisma.slide.update({
       where: { id: slide.id },
@@ -581,7 +695,7 @@ export async function runContentPipeline(contentBriefId: string): Promise<void> 
               slideId: slide.id,
               type: "composed_slide",
               storageKey: saved.storageKey,
-              publicUrl: buildLocalMediaUrl(saved.storageKey),
+              publicUrl: saved.publicUrl,
               mimeType: "image/png",
               width: brief.slideshow.width,
               height: brief.slideshow.height,

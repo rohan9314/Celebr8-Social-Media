@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requestRevision } from "@/lib/workflow/revisionService";
-import { saveMediaBuffer, buildLocalMediaUrl } from "@/lib/media/storage";
+import { saveMediaBuffer } from "@/lib/media/storage";
 
 export async function PATCH(
   req: NextRequest,
@@ -65,7 +65,7 @@ export async function POST(
         slideId,
         type: "composed_slide",
         storageKey: saved.storageKey,
-        publicUrl: buildLocalMediaUrl(saved.storageKey),
+        publicUrl: saved.publicUrl,
         mimeType: body.mimeType ?? "image/png",
         fileSizeBytes: saved.fileSizeBytes,
         checksum: saved.checksum,

@@ -80,7 +80,10 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
     const client = new OpenAI({
       apiKey: process.env.OPENAI_API_KEY,
       timeout: Number(process.env.IMAGE_GENERATION_TIMEOUT_MS ?? "120000"),
-      maxRetries: 1,
+      maxRetries: Math.max(
+        0,
+        Number(process.env.IMAGE_GENERATION_MAX_RETRIES ?? "1") || 1,
+      ),
     });
     try {
       const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-1";

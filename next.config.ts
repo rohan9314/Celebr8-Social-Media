@@ -10,6 +10,8 @@ const nextConfig: NextConfig = {
     // Legacy SQLite packages may still be in node_modules; keep externalized.
     "better-sqlite3",
     "@prisma/adapter-better-sqlite3",
+    "@ffmpeg-installer/ffmpeg",
+    "@ffprobe-installer/ffprobe",
   ],
 };
 

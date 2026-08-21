@@ -19,9 +19,22 @@ type MediaRow = {
   id: string;
   type: string;
   publicUrl?: string | null;
+  mimeType?: string | null;
   prompt?: string | null;
   slideId?: string | null;
 };
+
+const MEDIA_IN_PROGRESS = new Set([
+  "queued",
+  "generating_images",
+  "composing_slides",
+  "rendering",
+  "brief_created",
+]);
+
+function briefNeedsMediaWork(b: BriefRow): boolean {
+  return MEDIA_IN_PROGRESS.has(b.status);
+}
 
 type VersionRow = {
   id: string;
@@ -245,14 +258,7 @@ export default function InitiativeDetailPage() {
       const needsWork =
         !strategy ||
         briefs.length === 0 ||
-        briefs.some(
-          (b) =>
-            b.status === "queued" ||
-            b.status === "generating_images" ||
-            b.status === "composing_slides" ||
-            b.status === "rendering" ||
-            b.status === "brief_created",
-        );
+        briefs.some((b) => briefNeedsMediaWork(b));
       if (needsWork) {
         kickStarted.current = true;
         void kickGeneration();
@@ -278,15 +284,7 @@ export default function InitiativeDetailPage() {
     const stillWorking =
       !strategy ||
       briefs.length === 0 ||
-      briefs.some((b) =>
-        [
-          "queued",
-          "generating_images",
-          "composing_slides",
-          "rendering",
-          "brief_created",
-        ].includes(b.status),
-      );
+      briefs.some((b) => briefNeedsMediaWork(b));
     if (!stillWorking || generating) return;
     const t = setTimeout(() => void kickGeneration(), 2500);
     return () => clearTimeout(t);
@@ -340,15 +338,10 @@ export default function InitiativeDetailPage() {
     generating ||
     !strategy ||
     briefs.length === 0 ||
-    briefs.some((b) =>
-      [
-        "queued",
-        "generating_images",
-        "composing_slides",
-        "rendering",
-        "brief_created",
-      ].includes(b.status),
-    );
+    briefs.some((b) => briefNeedsMediaWork(b));
+  const hasFailures = briefs.some(
+    (b) => b.status === "failed" || Boolean(b.errorMessage),
+  );
 
   return (
     <main className="mx-auto max-w-5xl space-y-10 px-6 py-10">
@@ -363,7 +356,9 @@ export default function InitiativeDetailPage() {
           <p className="mt-1 text-sm text-celebr8-muted">
             {stillGenerating
               ? "Generating your content…"
-              : `${briefs.length} content piece${briefs.length === 1 ? "" : "s"} ready`}
+              : hasFailures
+                ? "Some content failed — see errors below"
+                : `${briefs.length} content piece${briefs.length === 1 ? "" : "s"} ready`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -377,6 +372,16 @@ export default function InitiativeDetailPage() {
               Approve & continue
             </button>
           )}
+          {hasFailures && !stillGenerating && (
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => void kickGeneration()}
+              className="rounded-md border border-celebr8-primary px-3 py-2 text-sm text-celebr8-primary"
+            >
+              Retry generation
+            </button>
+          )}
         </div>
       </div>
 
@@ -385,6 +390,13 @@ export default function InitiativeDetailPage() {
           <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-celebr8-primary border-t-transparent" />
           {genNote ??
             "Writing strategy, captions, and media (stills, carousels, or slideshow video as required). This can take a couple of minutes."}
+        </div>
+      )}
+
+      {hasFailures && !stillGenerating && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          Media generation failed for one or more pieces. Expand a piece below to
+          see the error, then use Retry generation.
         </div>
       )}
 
@@ -444,7 +456,20 @@ export default function InitiativeDetailPage() {
             const slides = brief.slideshow?.slides ?? [];
             const versions = brief.versions ?? [];
             const media = brief.mediaAssets ?? [];
+            const videoAsset =
+              media.find(
+                (m) =>
+                  (m.type === "slideshow_video" ||
+                    Boolean(m.mimeType?.startsWith("video/"))) &&
+                  m.publicUrl,
+              ) ?? null;
+            const isVideoMedium =
+              brief.requiredMedium === "slideshow_video" ||
+              brief.contentType === "slideshow_video" ||
+              (brief.requiredMedium === "carousel" &&
+                Boolean(brief.convertCarouselToVideo));
             const preview =
+              videoAsset ??
               media.find(
                 (m) =>
                   (m.type === "thumbnail" ||
@@ -452,7 +477,8 @@ export default function InitiativeDetailPage() {
                     m.type === "raw_generated_image" ||
                     m.type === "generated_image") &&
                   m.publicUrl,
-              ) ?? media.find((m) => Boolean(m.publicUrl));
+              ) ??
+              media.find((m) => Boolean(m.publicUrl));
             const voiceover = parseJsonField<Record<string, unknown>>(
               brief.slideshow?.voiceoverJson,
               {},
@@ -503,14 +529,26 @@ export default function InitiativeDetailPage() {
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-3">
-                    {preview?.publicUrl && (
+                    {videoAsset?.publicUrl && isVideoMedium ? (
+                      <video
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-14 w-14 rounded object-cover bg-black"
+                        src={videoAsset.publicUrl}
+                      />
+                    ) : preview?.publicUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={preview.publicUrl}
                         alt=""
                         className="h-14 w-14 rounded object-cover"
                       />
-                    )}
+                    ) : briefNeedsMediaWork(brief) ? (
+                      <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-celebr8-primary border-t-transparent" />
+                    ) : brief.status === "failed" ? (
+                      <span className="text-xs text-red-600">Failed</span>
+                    ) : null}
                     <span className="text-sm text-celebr8-muted">
                       {open ? "Hide" : "Show"}
                     </span>
@@ -524,6 +562,44 @@ export default function InitiativeDetailPage() {
                         {brief.errorMessage}
                       </p>
                     )}
+
+                    {videoAsset?.publicUrl && isVideoMedium && (
+                      <div>
+                        <h4 className="mb-3 text-sm font-semibold text-celebr8-dark">
+                          Slideshow video
+                        </h4>
+                        <video
+                          controls
+                          playsInline
+                          className="max-h-96 w-full rounded border border-celebr8-primary/15 bg-black"
+                          src={videoAsset.publicUrl}
+                          poster={
+                            media.find((m) => m.type === "thumbnail")?.publicUrl ??
+                            undefined
+                          }
+                        />
+                        <p className="mt-2 text-xs text-celebr8-muted">
+                          Playable MP4 generated from the ordered slides below.
+                        </p>
+                      </div>
+                    )}
+
+                    {isVideoMedium &&
+                      !videoAsset?.publicUrl &&
+                      brief.status === "failed" && (
+                        <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                          Slideshow video was not produced.{" "}
+                          {brief.errorMessage ?? "See generation error above."}
+                        </p>
+                      )}
+
+                    {isVideoMedium &&
+                      !videoAsset?.publicUrl &&
+                      briefNeedsMediaWork(brief) && (
+                        <p className="text-sm text-celebr8-muted">
+                          Stitching slideshow video…
+                        </p>
+                      )}
 
                     <div>
                       <h4 className="mb-3 text-sm font-semibold text-celebr8-dark">
