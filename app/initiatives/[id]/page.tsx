@@ -216,17 +216,25 @@ export default function InitiativeDetailPage() {
   const kickStarted = useRef(false);
 
   const load = useCallback(async () => {
+    if (!params.id) return null;
     const res = await fetch(`/api/initiatives/${params.id}`);
     const json = await res.json();
     if (!res.ok) {
       setError(json.error ?? "Failed");
+      // Stop treating a missing initiative as "still generating".
+      if (res.status === 404) {
+        setGenerating(false);
+        setGenNote(null);
+      }
       return null;
     }
+    setError(null);
     setData(json.initiative);
     return json.initiative as Record<string, unknown>;
   }, [params.id]);
 
   const kickGeneration = useCallback(async () => {
+    if (!params.id) return;
     setGenerating(true);
     setGenNote("Generating your content…");
     try {
@@ -234,10 +242,13 @@ export default function InitiativeDetailPage() {
         method: "POST",
       });
       const json = await res.json();
+      if (res.status === 404) {
+        setError(json.error ?? "Initiative not found");
+        setGenNote(null);
+        return;
+      }
       if (!res.ok) {
         setGenNote(json.error ?? "Generation hit a snag — retrying…");
-      } else if (json.processed === 0) {
-        setGenNote(null);
       } else {
         setGenNote("Still generating captions and media…");
       }
@@ -250,9 +261,10 @@ export default function InitiativeDetailPage() {
   }, [params.id, load]);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       const initiative = await load();
-      if (!initiative || kickStarted.current) return;
+      if (cancelled || !initiative || kickStarted.current) return;
       const briefs = (initiative.contentBriefs as BriefRow[] | undefined) ?? [];
       const strategy = initiative.strategy as StrategyRow | null;
       const needsWork =
@@ -264,9 +276,16 @@ export default function InitiativeDetailPage() {
         void kickGeneration();
       }
     })();
-    const t = setInterval(() => void load(), 4000);
-    return () => clearInterval(t);
-  }, [load, kickGeneration, kickStarted]);
+    const t = setInterval(() => {
+      // Don't hammer a missing initiative.
+      if (error === "Not found") return;
+      void load();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [load, kickGeneration, kickStarted, error]);
 
   useEffect(() => {
     if (!data || expandedReady) return;
@@ -278,7 +297,7 @@ export default function InitiativeDetailPage() {
 
   // Keep kicking while content is still missing / in progress.
   useEffect(() => {
-    if (!data) return;
+    if (!data || error === "Not found") return;
     const briefs = (data.contentBriefs as BriefRow[]) ?? [];
     const strategy = data.strategy as StrategyRow | null;
     const stillWorking =
@@ -288,7 +307,7 @@ export default function InitiativeDetailPage() {
     if (!stillWorking || generating) return;
     const t = setTimeout(() => void kickGeneration(), 2500);
     return () => clearTimeout(t);
-  }, [data, generating, kickGeneration]);
+  }, [data, generating, kickGeneration, error]);
 
   async function approveStrategy() {
     setBusy(true);

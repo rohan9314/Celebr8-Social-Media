@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import {
   createInitiative,
@@ -6,6 +6,47 @@ import {
 } from "@/lib/workflow/initiativeService";
 import { featureFlags } from "@/lib/config/featureFlags";
 import type { WorkflowPlatform } from "@/lib/workflow/platforms";
+
+export const runtime = "nodejs";
+/** Background drain after create may run strategy + image jobs. */
+export const maxDuration = 60;
+
+/**
+ * Kick media generation after the HTTP response so Create & generate media
+ * returns immediately instead of hanging on Hermes/OpenAI.
+ */
+function kickBackgroundGeneration(): void {
+  const run = async () => {
+    try {
+      const { drainAndMaybeContinue } = await import("@/lib/jobs/drain");
+      const result = await drainAndMaybeContinue({
+        maxJobs: Number(process.env.JOB_DRAIN_MAX_JOBS ?? "10") || 10,
+        budgetMs: Number(process.env.JOB_DRAIN_BUDGET_MS ?? "45000") || 45000,
+        hop: 0,
+      });
+      console.info(
+        JSON.stringify({
+          event: "web_create_after_drain",
+          processed: result.processed,
+          hasMore: result.hasMore,
+          continuationScheduled: result.continuationScheduled,
+          stoppedReason: result.stoppedReason,
+          elapsedMs: result.elapsedMs,
+        }),
+      );
+    } catch (error) {
+      console.error(
+        "[initiatives] background generation kick failed:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  };
+
+  // Prefer Next.js after() so work survives the response on Vercel.
+  after(() => {
+    void run();
+  });
+}
 
 export async function GET() {
   if (!featureFlags.aiContentWorkflowEnabled()) {
@@ -50,16 +91,10 @@ export async function POST(req: NextRequest) {
       idempotencyKey: body.idempotencyKey,
     });
 
-    // Start generating immediately so the UI never waits on a manual job button.
-    const { runWorkerOnce } = await import("@/lib/jobs/worker");
-    let processed = 0;
-    for (let i = 0; i < 8; i++) {
-      const did = await runWorkerOnce();
-      if (!did) break;
-      processed += 1;
-    }
+    // Do not await Hermes/image work here — that made Create & generate hang.
+    kickBackgroundGeneration();
 
-    return NextResponse.json({ initiative, processed }, { status: 201 });
+    return NextResponse.json({ initiative, processed: 0 }, { status: 201 });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed" },

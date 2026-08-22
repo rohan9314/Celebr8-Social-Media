@@ -89,6 +89,7 @@ export default function CreateInitiativeForm({
     onError("");
     try {
       const payload = buildCreatePayload(values);
+      setStatus("Creating initiative…");
       const res = await fetch("/api/initiatives", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -98,7 +99,8 @@ export default function CreateInitiativeForm({
       if (!res.ok) throw new Error(data.error ?? "Create failed");
 
       const initiativeId = data.initiative.id as string;
-      // Don't wait for full media generation — the initiative page keeps it going.
+      setStatus("Opening your campaign — media keeps generating…");
+      // Generation continues in the background + on the initiative page.
       onCreated(initiativeId);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Create failed");

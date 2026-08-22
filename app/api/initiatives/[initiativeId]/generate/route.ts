@@ -1,15 +1,14 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { enqueueJob } from "@/lib/jobs/queue";
-import { runWorkerOnce } from "@/lib/jobs/worker";
 import { featureFlags } from "@/lib/config/featureFlags";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 /**
- * Kick (or resume) generation for an initiative and process queued jobs
- * until idle or max steps. Used by the UI so users never need a manual
- * "Process jobs" step.
+ * Kick (or resume) generation for an initiative.
+ * Returns quickly so the UI stays responsive; heavy work continues via after().
  */
 export async function POST(
   _req: Request,
@@ -100,14 +99,34 @@ export async function POST(
     },
   });
 
-  let processed = 0;
-  // Keep each request short; the initiative page keeps calling this until done.
-  const max = 5;
-  for (let i = 0; i < max; i++) {
-    const did = await runWorkerOnce();
-    if (!did) break;
-    processed += 1;
-  }
+  const { drainAndMaybeContinue } = await import("@/lib/jobs/drain");
+
+  // Never await long image/LLM jobs in the HTTP response — that made the UI hang.
+  after(async () => {
+    try {
+      const result = await drainAndMaybeContinue({
+        maxJobs: Number(process.env.JOB_DRAIN_MAX_JOBS ?? "10") || 10,
+        budgetMs: Number(process.env.JOB_DRAIN_BUDGET_MS ?? "45000") || 45000,
+        hop: 0,
+      });
+      console.info(
+        JSON.stringify({
+          event: "web_generate_after_drain",
+          initiativeId,
+          processed: result.processed,
+          hasMore: result.hasMore,
+          continuationScheduled: result.continuationScheduled,
+          stoppedReason: result.stoppedReason,
+          elapsedMs: result.elapsedMs,
+        }),
+      );
+    } catch (error) {
+      console.error(
+        "[generate] background drain failed:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  });
 
   const refreshed = await prisma.initiative.findUnique({
     where: { id: initiativeId },
@@ -123,7 +142,8 @@ export async function POST(
   });
 
   return NextResponse.json({
-    processed,
+    processed: 0,
+    kicked: true,
     initiative: refreshed,
   });
 }

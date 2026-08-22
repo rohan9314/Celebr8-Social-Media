@@ -86,18 +86,21 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
       ),
     });
     try {
-      const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-1";
+      const model = process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-1-mini";
       const size = pickOpenAISize(input.width, input.height);
       const prompt = input.negativePrompt
         ? `${input.prompt}\n\nAvoid: ${input.negativePrompt}`
         : input.prompt;
+      const quality = (
+        process.env.OPENAI_IMAGE_QUALITY ?? "medium"
+      ).toLowerCase();
 
       console.info(
-        `[images] openai ${model} ${size} key=${input.idempotencyKey.slice(0, 24)}…`,
+        `[images] openai ${model} ${size} quality=${quality} key=${input.idempotencyKey.slice(0, 24)}…`,
       );
       const started = Date.now();
 
-      // gpt-image-1 does not accept response_format; dall-e models do.
+      // gpt-image models do not accept response_format; dall-e models do.
       const request: Record<string, unknown> = {
         model,
         prompt,
@@ -106,6 +109,9 @@ export class OpenAIImageProvider implements ImageGenerationProvider {
       };
       if (model.startsWith("dall-e")) {
         request.response_format = "b64_json";
+      } else if (["low", "medium", "high"].includes(quality)) {
+        // Speeds up gpt-image-1-mini / gpt-image-1 vs default high.
+        request.quality = quality;
       }
 
       const result = await client.images.generate(
